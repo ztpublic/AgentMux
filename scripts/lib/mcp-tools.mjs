@@ -1,0 +1,195 @@
+import { getConfig } from './config.mjs';
+
+export const APP_URI = 'ui://codex-swarm/board.html';
+export const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+
+const string = { type: 'string' };
+const flag = { type: 'boolean' };
+const count = { type: 'integer', minimum: 0 };
+const list = { type: 'array', items: string };
+const choice = (...values) => ({ type: 'string', enum: values });
+const effort = choice(...getConfig().allowedEfforts);
+const mode = choice('readonly', 'worktree', 'shared');
+const workspace = { ...string, description: 'Absolute path to the workspace.' };
+const hostConversationId = { ...string, description: 'Root Antigravity conversation ID for scoped hooks.' };
+const swarmId = string;
+const name = { ...string, description: 'Worker name without @.' };
+const worker = { swarmId, name };
+const steer = { ...worker, message: string, interruptFirst: flag };
+const cancel = { ...worker, kill: flag, cleanupWorktree: flag };
+
+const appOnly = { ui: { visibility: ['app'] } };
+const dashboard = {
+  ui: { resourceUri: APP_URI },
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'Codex Swarm', tabKey: 'resourceUri', hideFloatingComposer: true },
+      { type: 'global', title: 'Codex Swarm' },
+    ],
+  },
+};
+
+// Keep the public schemas and the daemon routes together. Never forward an arbitrary RPC name.
+const routes = new Map();
+function tool(name, method, description, properties, required = [], _meta) {
+  const inputSchema = { type: 'object', properties, required, additionalProperties: false };
+  routes.set(name, { method, inputSchema });
+  return { name, description, inputSchema, ...(_meta && { _meta }) };
+}
+
+export const TOOLS = [
+  tool('swarm_create', 'swarmCreate', 'Create a swarm and optionally bind it to this conversation.',
+    { title: string, goal: string, workspace, hostConversationId }, ['title', 'goal', 'workspace']),
+  tool('worker_spawn', 'workerSpawn', 'Start a Codex worker with a scoped brief. Supply swarmId or a workspace to start a swarm.', {
+    ...worker, role: string, brief: string, owns: list, mustNotTouch: list, doneCriteria: list, verification: list,
+    effort, mode, workspace, hostConversationId, forkFrom: string, allowSubagents: flag, model: string,
+  }, ['name', 'brief']),
+  tool('worker_wait', 'workerWait', 'Wait for worker progress, completion, blockers or board updates. Pass the last board sequence to resume.', {
+    swarmId, workers: list, waitFor: choice('any', 'all'),
+    timeoutSeconds: { ...count, default: 120, maximum: 300 }, boardSince: count,
+  }, ['swarmId']),
+  tool('worker_steer', 'workerSteer', 'Send guidance mid-turn or resume a waiting worker.', steer, ['swarmId', 'name', 'message']),
+  tool('worker_fork', 'workerFork', 'Fork a worker thread with a new brief, e.g. for read-only verification.',
+    { swarmId, sourceWorker: string, newName: string, role: string, brief: string, effort, mode },
+    ['swarmId', 'sourceWorker', 'newName', 'brief']),
+  tool('worker_result', 'workerResult', 'Read a worker handoff, changed files and optional patch or log tail.',
+    { ...worker, includeDiff: flag, logTailLines: count }, ['swarmId', 'name']),
+  tool('worker_cancel', 'workerCancel', 'Interrupt a worker. Set kill to permanently stop it.', cancel, ['swarmId', 'name']),
+  tool('worker_worktree', 'workerWorktree', 'Inspect a worktree diff, merge verified changes or clean up the worktree.',
+    { ...worker, action: choice('diff', 'merge', 'cleanup'), strategy: choice('squash', 'merge', 'cherry-pick') },
+    ['swarmId', 'name', 'action']),
+  tool('board_post', 'boardPost', 'Post a coordinator message. Use @name or @all to address workers.',
+    { swarmId, text: string, kind: choice('message', 'brief', 'review', 'system'), steer: flag }, ['swarmId', 'text']),
+  tool('board_read', 'boardRead', 'Read board messages after sinceSeq and inspect the roster.',
+    { swarmId, sinceSeq: count, limit: count }, ['swarmId']),
+  tool('swarm_status', 'swarmStatus', 'List swarms, inspect one or close it to release the conversation.',
+    { swarmId, hostConversationId, close: flag }),
+  tool('codex_review', 'codexReview', 'Run an independent read-only Codex review of the requested changes.', {
+    workspace, target: choice('uncommitted', 'baseBranch', 'commit', 'custom'),
+    baseBranch: string, commit: string, customPrompt: string, effort,
+    timeoutSeconds: { ...count, default: 240, maximum: 300 }, swarmId, hostConversationId,
+  }, ['workspace']),
+  tool('open_board', 'uiSnapshot', 'Open the live Codex Swarm dashboard. Omit arguments for the current or latest swarm.',
+    { swarmId, hostConversationId }, [], dashboard),
+  tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId }, [], appOnly),
+  tool('ui_worker_detail', 'uiWorkerDetail', 'Load handoff, logs, events and diff.',
+    { ...worker, tailLines: count }, ['swarmId', 'name'], appOnly),
+  tool('ui_steer', 'workerSteer', 'Guide the selected worker.', steer, ['swarmId', 'name', 'message'], appOnly),
+  tool('ui_cancel', 'workerCancel', 'Interrupt or kill the selected worker.', cancel, ['swarmId', 'name'], appOnly),
+  tool('ui_post_board', 'boardPost', 'Post to the selected board.',
+    { swarmId, text: string, steer: flag }, ['swarmId', 'text'], appOnly),
+];
+
+function validate({ required, properties }, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Expected an arguments object.');
+  for (const key of required) {
+    if (!Object.hasOwn(args, key)) throw new Error(`Missing argument: ${key}`);
+  }
+  for (const [key, value] of Object.entries(args)) {
+    if (!Object.hasOwn(properties, key)) throw new Error(`Unexpected argument: ${key}`);
+    const field = properties[key];
+    if (field.enum && !field.enum.includes(value)) throw new Error(`${key} must be one of ${field.enum.join(', ')}.`);
+    const valid = field.type === 'array' ? Array.isArray(value) && value.every(item => typeof item === 'string')
+      : field.type === 'integer' ? Number.isSafeInteger(value) && value >= field.minimum && value <= (field.maximum ?? Infinity)
+      : typeof value === field.type;
+    if (!valid) throw new Error(`Invalid ${key}. Expected ${field.type}${field.maximum ? ' up to ' + field.maximum : ''}.`);
+  }
+}
+
+function clip(text, max) {
+  text = String(text);
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+// Preserve the shape of large responses, retaining the newest events and board posts.
+// Measure the serialized bytes (including escapes), not the JavaScript string length.
+function compact(data) {
+  const fits = value => Buffer.byteLength(JSON.stringify(value)) < 460_000;
+  if (fits(data)) return data;
+  for (const [chars, items] of [[64000, 200], [8000, 100], [1000, 50], [256, 20]]) {
+    const json = JSON.stringify(data, (key, value) => {
+      if (typeof value === 'string') {
+        if (key === 'logTail' && value.length > chars) return '…' + value.slice(1 - chars);
+        return clip(value, chars);
+      }
+      if (Array.isArray(value) && value.length > items && key !== 'swarms' && key !== 'workers') {
+        return /messages|board|events|logs/i.test(key) ? value.slice(-items) : value.slice(0, items);
+      }
+      return value;
+    });
+    if (Buffer.byteLength(json) < 460_000) return { ...JSON.parse(json), truncated: true };
+  }
+  return { truncated: true, error: 'Response too large. Request a narrower selection.' };
+}
+
+function summary(method, args, data) {
+  const swarm = data.swarm ?? data;
+  const id = swarm.swarmId ?? args.swarmId;
+  const workers = Object.values(data.workers ?? {});
+  const roster = workers.slice(0, 12).map(w =>
+    `@${w.name} ${w.status === 'waiting' && w.handoff?.status ? w.handoff.status : w.status}`).join(' · ');
+  const w = data.worker ?? data;
+  const workerName = data.workerName ?? w.name ?? args.name ?? args.newName;
+  const label = [swarm.title && clip(swarm.title, 120), id, workerName && '@' + workerName, w.status, w.mode].filter(Boolean).join(' · ');
+  const lines = [label];
+  if (method === 'uiSnapshot') {
+    if (!id) return 'Codex Swarm dashboard ready. No swarm selected.';
+    const busy = workers.filter(w => ['working', 'starting'].includes(w.status)).length;
+    return `Codex Swarm dashboard · ${label} · ${workers.length} workers (${busy} running)`;
+  }
+  if (!id && data.swarms) {
+    return data.swarms.slice(0, 12).map(s => `${s.swarmId} · ${s.title} · ${s.status}`).join('\n') || 'No swarms yet.';
+  }
+  if (w.warning) lines.push(clip(w.warning, 360));
+  if (w.error) lines.push(clip(w.error, 360));
+  if (data.reason && !data.timedOut) lines.push(data.reason);
+  if (data.timedOut) lines.push('Timed out.');
+  if (roster) lines.push(roster);
+  const board = data.board ?? data;
+  if (method === 'boardPost') lines.push(`Posted #${data.message?.seq ?? data.seq ?? ''}`);
+  else if (board.headSeq != null) lines.push(`Board #${board.headSeq}`);
+  for (const msg of (board.messages ?? []).slice(-8)) {
+    lines.push(`#${msg.seq} @${msg.from} [${msg.kind}] ${clip(msg.text ?? '', 240)}`);
+  }
+  const report = data.review ?? data.handoff ?? w.handoff ?? data.summary ?? data.result;
+  if (report) {
+    const text = typeof report === 'string' ? report : report.summary;
+    if (text) lines.push(clip(text, 1200));
+    if (report.verification) lines.push(`Verification · ${clip(report.verification, 320)}`);
+    if (Array.isArray(report.blockers) && report.blockers.length) {
+      lines.push(`Blockers · ${clip(report.blockers.join(', '), 320)}`);
+    }
+  }
+  for (const finding of (data.findings ?? []).slice(0, 6)) {
+    lines.push(clip([finding.severity, finding.location, finding.title].filter(Boolean).join(' · '), 250));
+  }
+  if (method === 'workerWorktree') lines.push(data.note || (data.removed ? 'Worktree removed' : args.action));
+  const stat = data.statText ?? data.diffStat ?? data.diff?.statText ?? w.diffStat;
+  if (stat) lines.push(typeof stat === 'string' ? stat : JSON.stringify(stat));
+  return lines.filter(Boolean).join('\n') || `${method} completed.`;
+}
+
+function result(text, structuredContent, isError = false) {
+  return { content: [{ type: 'text', text: clip(text, 3000) }], structuredContent, ...(isError && { isError }) };
+}
+
+export async function callTool(daemonClient, name, args = {}) {
+  try {
+    const route = routes.get(name);
+    if (!route) throw new Error(`Unknown tool: ${name}`);
+    validate(route.inputSchema, args);
+    let options;
+    if (route.method === 'workerWait') {
+      args = { ...args, timeoutSeconds: args.timeoutSeconds ?? 120 };
+      options = { timeoutMs: (args.timeoutSeconds + 30) * 1000 };
+    }
+    if (route.method === 'codexReview') options = { timeoutMs: ((args.timeoutSeconds || 240) + 30) * 1000 };
+    const raw = await daemonClient.call(route.method, args, options);
+    const data = compact(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { result: raw });
+    if (data.error) return result(String(data.error), data, true);
+    return result(summary(route.method, args, data) + (data.truncated ? '\n[Result shortened]' : ''), data);
+  } catch (error) {
+    const message = clip(error.message || String(error), 1000);
+    return result(message, { error: message }, true);
+  }
+}

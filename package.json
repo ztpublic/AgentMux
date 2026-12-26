@@ -1,0 +1,20 @@
+{
+  "name": "codex-swarm",
+  "version": "0.1.0",
+  "description": "Antigravity plugin for orchestrating parallel OpenAI Codex workers over app-server from Gemini, with a shared board, Git worktree isolation, and a live MCP App dashboard.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:ui": "node ui-src/build.mjs",
+    "test": "node --test test/unit.test.mjs",
+    "test:live": "node --test test/live-integration.test.mjs",
+    "validate": "agy plugin validate . --strict --json"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "esbuild": "^0.25.0"
+  }
+}

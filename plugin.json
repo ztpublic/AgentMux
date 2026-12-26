@@ -1,0 +1,22 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "codex-swarm",
+  "displayName": "Codex Swarm",
+  "version": "0.1.0",
+  "description": "Orchestrate parallel OpenAI Codex workers over app-server from Gemini, with a shared mention board, Git worktree isolation, adversarial code review, and a live MCP App dashboard.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/codex-swarm Split this feature across parallel Codex workers with a dedicated verifier",
+    "/codex-delegate Investigate the root cause of this bug and collect exact file and test evidence",
+    "/codex-review Run an independent adversarial code review of my uncommitted changes"
+  ],
+  "disabled": false,
+  "license": "MIT",
+  "keywords": [
+    "codex",
+    "swarm",
+    "multi-agent",
+    "orchestration",
+    "code-review"
+  ]
+}

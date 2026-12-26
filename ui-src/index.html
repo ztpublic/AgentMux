@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Swarm</title>
+  <style>/* STYLES */</style>
+</head>
+<body>
+  <svg class="icons" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="ocean" x2="1" y2="1"><stop stop-color="#387cfa"/><stop offset="1" stop-color="#04b98c"/></linearGradient>
+      <symbol id="hub" viewBox="0 0 32 32">
+        <circle cx="16" cy="16" r="13.5" fill="none" stroke="url(#ocean)" stroke-width="1.6" stroke-dasharray="2.3 2.3"/>
+        <g fill="url(#ocean)"><path d="M16 6Q17 15 26 16Q17 17 16 26Q15 17 6 16Q15 15 16 6Z"/>
+        <circle cx="16" cy="3" r="3"/><circle cx="4" cy="23" r="3"/><circle cx="28" cy="23" r="3"/></g>
+      </symbol>
+      <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8.4 8.4 0 1 0 0 5m0-11v6h-6"/></symbol>
+      <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
+      <symbol id="chat" viewBox="0 0 24 24"><path d="M3 19V6q0-3 3-3h12q3 0 3 3v9q0 3-3 3H8l-5 3zM8 9h8m-8 4h5"/></symbol>
+      <symbol id="team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a4 4 0 0 1 0 8m2 3a5 5 0 0 1 4 5"/></symbol>
+      <symbol id="graph-icon" viewBox="0 0 24 24"><circle cx="12" cy="5" r="3"/><circle cx="5" cy="18" r="3"/><circle cx="19" cy="18" r="3"/><path d="M10 8l-4 7m8-7 4 7M8 18h8"/></symbol>
+      <symbol id="tokens" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+      <symbol id="folder" viewBox="0 0 24 24"><path d="M2 5h7l2 3h11v11H2z"/></symbol>
+      <symbol id="branch" viewBox="0 0 24 24"><path d="M6 3v13m12-8q0 9-9 10"/><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/></symbol>
+      <symbol id="pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+      <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+      <symbol id="send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></symbol>
+      <symbol id="open" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L9 15m1-10H4v15h15v-6"/></symbol>
+      <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+    </defs>
+  </svg>
+
+  <header>
+    <div class="top row">
+      <div class="brand row"><svg aria-hidden="true"><use href="#hub"/></svg>Codex Swarm</div>
+      <select id="swarm" aria-label="Select swarm" disabled><option>Connecting…</option></select>
+      <span id="live" class="badge" role="status">Connecting</span>
+      <span id="usage" class="row"><svg class="icon" aria-hidden="true"><use href="#tokens"/></svg><span id="count">—</span></span>
+      <button id="refresh-board" aria-label="Refresh dashboard" title="Refresh dashboard" disabled><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg></button>
+    </div>
+    <nav class="row" aria-label="Dashboard views">
+      <button data-tab="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Overview</button>
+      <button data-tab="board"><svg class="icon" aria-hidden="true"><use href="#chat"/></svg>Board<span id="unread" hidden></span></button>
+      <button data-tab="workers"><svg class="icon" aria-hidden="true"><use href="#team"/></svg>Workers</button>
+      <button data-tab="graph"><svg class="icon" aria-hidden="true"><use href="#graph-icon"/></svg>Graph</button>
+    </nav>
+  </header>
+  <div id="connection" role="alert" hidden></div>
+  <div id="notice" role="status" hidden><span></span><button aria-label="Dismiss">×</button></div>
+  <main>
+    <section id="empty" class="blank"><svg aria-hidden="true"><use href="#hub"/></svg><h2>Connecting to Codex Swarm…</h2><p></p></section>
+    <section id="overview" aria-label="Overview" hidden>
+      <div id="goal"></div>
+      <div id="stats"></div>
+      <div class="section-title row"><h2>Workers</h2><span id="worker-count"></span></div>
+      <div id="cards"></div>
+    </section>
+    <section id="board" aria-label="Board" hidden>
+      <div class="section-title row"><h2>Board</h2><span id="message-count"></span><select id="filter" aria-label="Filter by sender"></select></div>
+      <div id="feed" tabindex="0" aria-label="Board messages"></div>
+      <form id="post" class="composer">
+        <textarea rows="2" aria-label="Board message" placeholder="Write a message, @worker or @all…" required></textarea>
+        <div class="row"><label class="row"><input type="checkbox" id="steer-active"> Steer active</label><button class="primary"><svg class="icon" aria-hidden="true"><use href="#send"/></svg>Post</button></div>
+      </form>
+    </section>
+    <section id="workers" aria-label="Workers" hidden>
+      <aside id="roster" aria-label="Worker list"></aside>
+      <div id="inspector">
+        <div id="identity" class="row"></div>
+        <div class="subnav row" aria-label="Worker views">
+          <button data-view="summary" aria-pressed="true">Summary &amp; handoff</button>
+          <button data-view="logs" aria-pressed="false">Live logs<span> &amp; events</span></button>
+          <button data-view="diff" aria-pressed="false">Git diff</button>
+        </div>
+        <div id="detail" tabindex="0"></div>
+        <form id="steer" class="composer">
+          <input type="text" aria-label="Steer worker" placeholder="Send guidance to this worker…" required>
+          <div class="row">
+            <button type="button" data-action="cancel">Interrupt</button>
+            <button type="button" data-action="kill" class="danger">Kill</button>
+            <button class="primary"><svg class="icon" aria-hidden="true"><use href="#send"/></svg>Steer</button>
+          </div>
+        </form>
+      </div>
+    </section>
+    <section id="graph" aria-label="Mention graph" hidden>
+      <div class="section-title row"><h2>Mention graph</h2><span id="edge-count"></span></div>
+      <div id="topology"></div>
+      <div id="legend" class="row"></div>
+    </section>
+  </main>
+  <dialog id="confirm-kill">
+    <h2>Kill worker?</h2>
+    <p></p>
+    <form method="dialog" class="row"><button value="cancel" autofocus>Keep worker</button><button class="danger" value="kill">Kill worker</button></form>
+  </dialog>
+  <script>/* SCRIPT */</script>
+</body>
+</html>

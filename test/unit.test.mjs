@@ -1,0 +1,744 @@
+import assert from 'node:assert/strict';
+import { execFile, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { atomicWrite, getConfig, resolveDataDir, sandboxToTurnPolicy, validateModelAndEffort } from '../scripts/lib/config.mjs';
+import { StateStore, sanitizeName } from '../scripts/lib/state-store.mjs';
+import { buildMentionGraph, formatMessagesForWorker, parseMentions } from '../scripts/lib/board.mjs';
+import {
+  cleanupWorktree, createWorkerWorktree, getWorktreeDiff, inspectGitWorkspace, mergeWorktree,
+} from '../scripts/lib/worktrees.mjs';
+import { DaemonClient } from '../scripts/lib/daemon-client.mjs';
+import { callTool } from '../scripts/lib/mcp-tools.mjs';
+import {
+  checkClosed, checkDashboard, checkDiscovery, conversation, fixture, model, script, startMcp, stopDaemon, waitForWorker,
+} from './support.mjs';
+
+// Keep developer overrides, Git hooks and credentials out of this test process.
+for (const key of Object.keys(process.env)) {
+  if (/^CODEX_SWARM_|^GIT_|^PLUGIN_DATA$/.test(key)) delete process.env[key];
+}
+process.env.GIT_CONFIG_GLOBAL = os.devNull;
+process.env.GIT_CONFIG_NOSYSTEM = '1';
+const mockPath = fileURLToPath(new URL('./mock-codex.mjs', import.meta.url));
+process.env.CODEX_SWARM_BIN = mockPath;
+const lower = ['none', 'minimal', 'low', 'medium', 'high'];
+const upper = ['xhigh', 'max', 'ultra'];
+const read = file => fs.readFileSync(file, 'utf8');
+const json = file => JSON.parse(read(file));
+
+function temporary(t) {
+  const temp = fixture();
+  t.after(temp.remove);
+  return temp;
+}
+
+function state(t, overrides) {
+  const temp = temporary(t);
+  const store = new StateStore(temp.dataDir, overrides);
+  const swarm = store.createSwarm({ swarmId: 's1', title: 'First', workspace: temp.workspace, hostConversationId: conversation });
+  return { ...temp, store, swarm };
+}
+
+test('default model and effort floor are strict, including defaults from config', () => {
+  const cfg = getConfig();
+  assert.deepEqual(validateModelAndEffort(undefined, undefined, cfg), { model, effort: 'xhigh' });
+  assert.deepEqual(cfg.allowedModels, [model]);
+  assert.deepEqual(cfg.allowedEfforts, upper);
+  for (const effort of upper) assert.deepEqual(validateModelAndEffort(model, effort, cfg), { model, effort });
+  for (const effort of [...lower, 'XHIGH', 'fake', '']) {
+    assert.throws(() => validateModelAndEffort(model, effort, cfg), /Effort.*not allowed/);
+  }
+  assert.throws(() => validateModelAndEffort('other', 'xhigh', cfg), /Model.*not allowed/);
+  assert.throws(() => validateModelAndEffort(null, null, getConfig({ defaultEffort: 'low' })), /Effort/);
+  assert.equal(validateModelAndEffort('other', 'max', getConfig({ allowedModels: ['*'] })).model, 'other');
+});
+
+test('only literal 1 enables the explicit lower efforts, never arbitrary strings', () => {
+  try {
+    for (const value of ['true', '0', '1']) {
+      process.env.CODEX_SWARM_ALLOW_ALL_EFFORTS = value;
+      const cfg = getConfig();
+      for (const effort of lower) {
+        const validate = () => validateModelAndEffort(model, effort, cfg);
+        if (value === '1') assert.equal(validate().effort, effort);
+        else assert.throws(validate, /Effort/);
+      }
+      assert.throws(() => validateModelAndEffort(model, 'fake', cfg), /Effort/);
+    }
+  } finally {
+    delete process.env.CODEX_SWARM_ALLOW_ALL_EFFORTS;
+  }
+});
+
+test('kebab-case sandbox modes translate to tagged camelCase turn policies', () => {
+  const cwd = '/example';
+  assert.deepEqual(sandboxToTurnPolicy('read-only', cwd), { type: 'readOnly', networkAccess: false });
+  assert.deepEqual(sandboxToTurnPolicy('workspace-write', cwd), {
+    type: 'workspaceWrite', writableRoots: [cwd], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false,
+  });
+  assert.deepEqual(sandboxToTurnPolicy('danger-full-access', cwd), { type: 'dangerFullAccess' });
+  for (const mode of ['readOnly', 'workspaceWrite', 'dangerFullAccess', 'unknown']) {
+    assert.throws(() => sandboxToTurnPolicy(mode, cwd), /Unknown sandbox/);
+  }
+});
+
+test('granular approval policy uses the structured Codex protocol variant', () => {
+  assert.equal(getConfig().defaultApprovalPolicy, 'never');
+  try {
+    process.env.CODEX_SWARM_APPROVAL_POLICY = 'granular';
+    assert.deepEqual(getConfig().defaultApprovalPolicy, { granular: {
+      sandbox_approval: true, rules: true, skill_approval: true, request_permissions: true, mcp_elicitations: true,
+    } });
+  } finally {
+    delete process.env.CODEX_SWARM_APPROVAL_POLICY;
+  }
+});
+
+test('data directory precedence honors both CLI forms, environment and plugin fallback', () => {
+  try {
+    process.env.PLUGIN_DATA = '/plugin';
+    assert.equal(resolveDataDir([]), '/plugin');
+    process.env.CODEX_SWARM_DATA_DIR = '/env';
+    assert.equal(resolveDataDir([]), '/env');
+    assert.equal(resolveDataDir(['--data-dir', '/cli']), '/cli');
+    assert.equal(resolveDataDir(['--data-dir=/path with spaces']), '/path with spaces');
+  } finally {
+    delete process.env.PLUGIN_DATA;
+    delete process.env.CODEX_SWARM_DATA_DIR;
+  }
+});
+
+test('atomic state replacement preserves readers, private modes and no temporary files', t => {
+  const { store, dataDir } = state(t);
+  const fd = fs.openSync(store.index, 'r');
+  try {
+    store.updateSwarm('s1', { title: 'Second' });
+    assert.equal(JSON.parse(fs.readFileSync(fd, 'utf8')).swarms[0].title, 'First');
+    assert.equal(json(store.index).swarms[0].title, 'Second');
+  } finally {
+    fs.closeSync(fd);
+  }
+  assert.equal(fs.statSync(store.index).mode & 0o777, 0o600);
+  assert.throws(() => atomicWrite(path.join(dataDir, 'locks'), 'cannot replace directory'));
+  assert.ok(!fs.readdirSync(dataDir).some(f => f.includes('.tmp.')));
+  assert.throws(() => store.getSwarm('../outside'), /Invalid swarm/);
+  assert.throws(() => store.createSwarm({ swarmId: 's1' }), /already exists/);
+  for (const name of ['../escape', 'ALL', 'Coordinator', '', 'w'.repeat(33)]) assert.throws(() => sanitizeName(name));
+  assert.equal(sanitizeName('A-b_1'), 'a-b_1');
+});
+
+test('locks serialize async owners, recover from errors and reclaim orphaned locks', async t => {
+  const { store, dataDir } = state(t);
+  const other = new StateStore(dataDir);
+  const order = [];
+  const owner = store.withLock('race', async () => {
+    order.push('start');
+    await sleep(30);
+    order.push('finish');
+  });
+  const contender = other.withLock('race', () => order.push('next'));
+  await Promise.all([owner, contender]);
+  assert.deepEqual(order, ['start', 'finish', 'next']);
+  assert.throws(() => store.withLock('error', () => { throw new Error('sync'); }), /sync/);
+  await assert.rejects(store.withLock('error', async () => { throw new Error('async'); }), /async/);
+  const lock = path.join(dataDir, 'locks', 'orphan.lock');
+  fs.mkdirSync(lock);
+  assert.throws(() => other.withLock('orphan', () => {}, { timeoutMs: 0 }), /Timed out/);
+  fs.utimesSync(lock, 1, 1);
+  assert.equal(other.withLock('orphan', () => 123), 123);
+  assert.deepEqual(fs.readdirSync(path.dirname(lock)), []);
+});
+
+test('concurrent processes preserve worker maps, index counts and strictly ordered JSONL sequences', async t => {
+  const { store, dataDir, env } = state(t);
+  const program = `
+    import { StateStore } from ${JSON.stringify(new URL('../scripts/lib/state-store.mjs', import.meta.url).href)};
+    const store = new StateStore(process.argv[1]);
+    const name = process.argv[2];
+    for (let i = 0; i < 12; i++) {
+      store.saveWorker('s1', { name, i });
+      store.appendBoardMessage('s1', { from: name, text: '測試'.repeat(1500) });
+      store.listSwarms();
+    }
+  `;
+  await Promise.all(['a', 'b', 'c', 'd'].map(name =>
+    promisify(execFile)(process.execPath, ['--input-type=module', '-e', program, dataDir, name], { env })));
+  assert.equal(store.listSwarms()[0].workerCount, 4);
+  assert.equal(store.getSwarm('s1').workerCount, 4);
+  assert.deepEqual(Object.values(store.getWorkers('s1')).map(w => w.i), [11, 11, 11, 11]);
+  const { messages, headSeq } = store.readBoardMessages('s1');
+  assert.equal(headSeq, 48);
+  assert.deepEqual(messages.map(m => m.seq), Array.from({ length: 48 }, (_, i) => i + 1));
+  const page = store.readBoardMessages('s1', { sinceSeq: 10, limit: 3 });
+  assert.equal(page.headSeq, 48);
+  assert.deepEqual(page.messages.map(m => m.seq), [11, 12, 13]);
+});
+
+test('closed retention never evicts active swarms or other conversation bindings', t => {
+  const { store, workspace } = state(t, { maxTerminalSwarms: 2 });
+  for (let i = 2; i <= 8; i++) {
+    const swarmId = 's' + i;
+    store.createSwarm({ swarmId, workspace, title: swarmId, hostConversationId: conversation });
+    if (i % 2 === 0) store.updateSwarm(swarmId, { status: 'closed' });
+  }
+  assert.deepEqual(store.listSwarms({ status: 'closed' }).map(s => s.swarmId), ['s8', 's6']);
+  assert.deepEqual(store.listSwarms({ status: 'active' }).map(s => s.swarmId), ['s7', 's5', 's3', 's1']);
+  assert.deepEqual(store.listSwarms({ hostConversationId: 'other' }), []);
+  store.setConversationActive(conversation, { swarmId: 's7', activeWorkers: [] });
+  store.clearConversationActive(conversation, 's1');
+  assert.equal(store.getConversationActive(conversation).swarmId, 's7');
+  store.clearConversationActive(conversation, 's7');
+  assert.equal(store.getConversationActive(conversation), null);
+});
+
+test('event tails and rotated logs preserve UTF-8 and line boundaries', t => {
+  const { store } = state(t, { maxWorkerLogBytes: 16 });
+  store.saveWorker('s1', { name: 'worker' });
+  store.appendWorkerLog('s1', 'worker', 'line one\n');
+  store.appendWorkerLog('s1', 'worker', '你好'.repeat(8) + '\nlast\n');
+  const tail = store.readWorkerLogTail('s1', 'worker');
+  assert.ok(Buffer.byteLength(tail) <= 16);
+  assert.ok(!tail.includes('�'));
+  assert.equal(store.readWorkerLogTail('s1', 'worker', 1), 'last');
+  for (let i = 1; i <= 4; i++) store.appendWorkerEvent('s1', 'worker', { i });
+  assert.deepEqual(store.readWorkerEvents('s1', 'worker', 2), [{ i: 3 }, { i: 4 }]);
+});
+
+test('mention parser handles case, exact names and broadcasts without waking workers for examples or email', () => {
+  const workers = ['worker', 'worker-b', 'docs'];
+  const text = ['@WORKER hello (@worker) @all, @coordinator! @unknown @worker-beyond',
+    'me@docs.org a+b@worker-b.com @@docs', '~~~js', '@docs', '~~~',
+    '````', '```', '@docs', '````', 'Here is `@docs`', '    @docs'].join('\r\n');
+  assert.deepEqual(parseMentions(text, workers), {
+    mentions: ['worker', 'all', 'coordinator'], addressesAll: true, addressesCoordinator: true, workerTargets: ['worker'],
+  });
+  assert.deepEqual(parseMentions('hi @worker-b!', workers).workerTargets, ['worker-b']);
+  assert.deepEqual(parseMentions('a@worker.com\n```js\n@all @coordinator', workers).mentions, []);
+  assert.equal(formatMessagesForWorker([]), '');
+  assert.match(formatMessagesForWorker([{ seq: 4, from: 'worker', text: 'Hi' }]), /#4 @worker \[message\] Hi/);
+});
+
+test('mention graph deduplicates per post, expands @all, skips self edges and retains last sequence', () => {
+  const graph = buildMentionGraph([
+    { seq: 1, from: 'coordinator', to: ['a'], text: '@a @A @all' },
+    { seq: 3, from: 'a', to: ['coordinator'], text: '@coordinator @all @a' },
+    { seq: 4, from: '@coordinator', text: '@a b@b.test' },
+    { seq: 5, from: 'nobody', text: '@a' },
+  ], { a: { role: 'reader' }, b: { role: 'writer' } });
+  assert.deepEqual(graph.nodes.map(n => n.id), ['coordinator', 'a', 'b']);
+  assert.deepEqual(graph.edges, [
+    { from: 'coordinator', to: 'a', count: 2, lastSeq: 4 },
+    { from: 'coordinator', to: 'b', count: 1, lastSeq: 1 },
+    { from: 'a', to: 'coordinator', count: 1, lastSeq: 3 },
+    { from: 'a', to: 'b', count: 1, lastSeq: 3 },
+  ]);
+});
+
+test('worktree setup fails for non-repositories and unborn HEAD', async t => {
+  const { workspace, dataDir, git } = temporary(t);
+  const params = { dataDir, swarmId: 's1', workerName: 'writer', workspaceDir: workspace };
+  assert.equal((await inspectGitWorkspace(workspace)).isGitRepo, false);
+  await assert.rejects(createWorkerWorktree(params), { code: 'NOT_GIT_REPO' });
+  git('init', '-q', '-b', 'main');
+  await assert.rejects(createWorkerWorktree(params), /initial commit/);
+});
+
+test('dirty-source worktrees exclude local edits, preserve subdirectories and expose bounded patches', async t => {
+  const { dataDir, workspace, git, initRepo } = temporary(t);
+  initRepo();
+  const subdir = path.join(workspace, 'sub dir');
+  fs.mkdirSync(subdir);
+  fs.writeFileSync(path.join(subdir, 'tracked'), 'base\n');
+  git('add', '.');
+  git('commit', '-qm', 'subdirectory');
+  fs.writeFileSync(path.join(subdir, 'tracked'), 'local only\n');
+  fs.writeFileSync(path.join(subdir, 'private'), 'local only\n');
+  const wt = await createWorkerWorktree({ dataDir, swarmId: 'test', workerName: 'Writer', workspaceDir: subdir });
+  assert.equal(wt.repoRoot, workspace);
+  assert.equal(wt.workerCwd, path.join(wt.worktreeRoot, 'sub dir'));
+  assert.match(wt.dirtySourceWarning, /2 uncommitted.*HEAD/);
+  assert.equal(read(path.join(wt.workerCwd, 'tracked')), 'base\n');
+  assert.ok(!fs.existsSync(path.join(wt.workerCwd, 'private')));
+  assert.equal((await getWorktreeDiff(wt)).hasChanges, false);
+  fs.writeFileSync(path.join(wt.workerCwd, 'tracked'), 'modified\n');
+  fs.writeFileSync(path.join(wt.workerCwd, 'new file'), '測試'.repeat(50) + '\n');
+  fs.symlinkSync(path.join(subdir, 'private'), path.join(wt.workerCwd, 'link'));
+  const before = git('-C', wt.worktreeRoot, 'status', '--porcelain');
+  const diff = await getWorktreeDiff(wt);
+  assert.ok(diff.hasChanges);
+  assert.equal(diff.filesChanged, 3);
+  assert.deepEqual(diff.untrackedFiles.sort(), ['sub dir/link', 'sub dir/new file']);
+  assert.match(diff.statText, /Untracked files:[\s\S]+sub dir\/new file/);
+  assert.match(diff.diffText, /^\+modified$/m);
+  assert.match(diff.diffText, /^\+測試/m);
+  assert.doesNotMatch(diff.diffText, /local only/);
+  const maxBytes = Buffer.byteLength(diff.diffText.split('測試')[0]) + 4;
+  const small = await getWorktreeDiff({ ...wt, maxBytes });
+  assert.equal(small.truncated, true);
+  assert.ok(Buffer.byteLength(small.diffText) <= maxBytes);
+  assert.ok(small.diffText.endsWith('測'));
+  assert.equal(git('-C', wt.worktreeRoot, 'status', '--porcelain'), before);
+  await assert.rejects(mergeWorktree({ ...wt, workerName: 'writer' }), /Source repository is dirty/);
+  assert.equal(git('-C', wt.worktreeRoot, 'status', '--porcelain'), before);
+  assert.equal(git('rev-parse', wt.branchName), wt.baseCommit);
+  assert.equal(read(path.join(subdir, 'tracked')), 'local only\n');
+  await cleanupWorktree(wt);
+});
+
+for (const strategy of ['squash', 'merge', 'cherry-pick']) {
+  test('real Git worktree lands via ' + strategy + ' and removes branch and checkout', async t => {
+    const { workspace, git, initRepo, dataDir } = temporary(t);
+    initRepo();
+    const workerName = 'worker-a';
+    const wt = await createWorkerWorktree({ dataDir, swarmId: '12345678-test', workerName, workspaceDir: workspace });
+    assert.equal(wt.dirtySourceWarning, null);
+    assert.equal(wt.baseCommit, git('rev-parse', 'HEAD'));
+    assert.equal(wt.branchName, 'codex-swarm/12345678/worker-a');
+    fs.writeFileSync(path.join(wt.workerCwd, 'seed.txt'), 'worker edit\n');
+    git('-C', wt.workerCwd, 'commit', '-qam', 'worker commit');
+    fs.writeFileSync(path.join(wt.workerCwd, 'hello.txt'), 'new content\n');
+    assert.ok(!fs.existsSync(path.join(workspace, 'hello.txt')));
+    const diff = await getWorktreeDiff(wt);
+    assert.deepEqual(diff.untrackedFiles, ['hello.txt']);
+    assert.equal(diff.filesChanged, 2);
+    assert.match(diff.diffText, /^\+worker edit$/m);
+    assert.match(diff.diffText, /^\+new content$/m);
+    const result = await mergeWorktree({ ...wt, workerName, strategy });
+    assert.ok(result.merged);
+    assert.equal(result.strategy, strategy);
+    assert.equal(read(path.join(workspace, 'hello.txt')), 'new content\n');
+    assert.equal(read(path.join(workspace, 'seed.txt')), 'worker edit\n');
+    if (strategy === 'squash') {
+      assert.equal(git('rev-parse', 'HEAD'), wt.baseCommit);
+      assert.equal(git('diff', '--cached', '--name-only'), 'hello.txt\nseed.txt');
+    } else {
+      assert.equal(git('status', '--porcelain'), '');
+      assert.equal(git('log', '-1', '--format=%P').split(' ').length, strategy === 'merge' ? 2 : 1);
+    }
+    assert.equal((await cleanupWorktree(wt)).branchDeleted, true);
+    assert.ok(!fs.existsSync(wt.worktreeRoot));
+    assert.equal(git('branch', '--list', wt.branchName), '');
+    assert.ok(!git('worktree', 'list', '--porcelain').includes(wt.worktreeRoot));
+  });
+}
+
+function hook(temp, name, payload, usePointer = false) {
+  const run = spawnSync(process.execPath, [script('hook-' + name + '.mjs')], {
+    cwd: temp.workspace, env: usePointer ? temp.env : { ...temp.env, CODEX_SWARM_DATA_DIR: temp.dataDir },
+    input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+  assert.equal(run.stderr, '');
+  return run.stdout ? JSON.parse(run.stdout) : '';
+}
+
+const invoke = (...types) => ({
+  rootConversationId: conversation, conversationId: 'child',
+  toolCall: { name: 'invoke_subagent', args: { Subagents: types.map(TypeName => ({ TypeName })) } },
+});
+
+test('inactive and malformed hook inputs exit 0 with empty stdout', t => {
+  const temp = state(t);
+  assert.equal(hook(temp, 'pre-tool', invoke('self')), '');
+  assert.equal(hook(temp, 'stop', { conversationId: conversation }), '');
+  for (const name of ['pre-tool', 'stop']) assert.equal(hook(temp, name, 'bad JSON'), '');
+});
+
+test('active pre-tool hook allows browser and image-generator only, including batched requests', t => {
+  const temp = state(t);
+  temp.store.setConversationActive(conversation, { swarmId: 's1', title: 'First', activeWorkers: [] });
+  for (const type of ['browser', 'image-generator', 'self', 'research']) {
+    const payload = { conversationId: conversation, toolCall: { name: 'invoke_subagent', args: { TypeName: type } } };
+    for (const request of [payload, invoke(type)]) {
+      const response = hook(temp, 'pre-tool', request);
+      if (['browser', 'image-generator'].includes(type)) assert.equal(response, '');
+      else {
+        assert.equal(response.decision, 'deny');
+        assert.match(response.reason, /worker_spawn/);
+      }
+    }
+  }
+  assert.equal(hook(temp, 'pre-tool', invoke('browser', 'image-generator')), '');
+  assert.equal(hook(temp, 'pre-tool', invoke('browser', 'research')).decision, 'deny');
+  assert.equal(hook(temp, 'pre-tool', { conversationId: conversation, toolCall: { name: 'other' } }), '');
+  assert.equal(hook(temp, 'pre-tool', { ...invoke('self'), rootConversationId: 'other' }), '');
+});
+
+test('stop hook continues starting or working workers only, respecting continuationActive and root IDs', t => {
+  const temp = state(t);
+  temp.store.setConversationActive(conversation, { swarmId: 's1', title: 'First', activeWorkers: [] });
+  const payload = { rootConversationId: conversation, conversationId: 'child' };
+  for (const status of ['starting', 'working', 'waiting', 'failed', 'cancelled', 'idle']) {
+    temp.store.saveWorker('s1', { name: 'worker', status });
+    const response = hook(temp, 'stop', payload);
+    if (['working', 'starting'].includes(status)) {
+      assert.equal(response.decision, 'continue');
+      assert.match(response.reason, /worker_wait/);
+      assert.equal(hook(temp, 'stop', { ...payload, continuationActive: true }), '');
+    } else assert.equal(response, '');
+  }
+});
+
+async function withMock(t, run, overrides = {}) {
+  const temp = fixture();
+  let mcp;
+  try {
+    temp.initRepo();
+    // Even a fallback to a bare "codex" will resolve to the local mock.
+    const bin = path.join(temp.root, 'codex');
+    fs.symlinkSync(mockPath, bin);
+    const traceFile = path.join(temp.root, 'mock.jsonl');
+    Object.assign(temp.env, overrides, {
+      CODEX_SWARM_BIN: bin, MOCK_TRACE: traceFile, PATH: temp.root + path.delimiter + temp.env.PATH,
+    });
+    mcp = startMcp(temp);
+    const trace = () => fs.existsSync(traceFile) ? read(traceFile).trim().split('\n').map(s => JSON.parse(s)) : [];
+    const create = (args = {}) => mcp.tool('swarm_create', {
+      title: 'Swarm α', goal: 'Test the daemon', workspace: temp.workspace, hostConversationId: conversation, ...args,
+    });
+    await run({ ...temp, ...mcp, trace, create });
+    const pids = trace().filter(record => record.pid).map(record => record.pid);
+    await mcp.close();
+    mcp = null;
+    for (const pid of pids) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  } catch (error) {
+    const log = path.join(temp.dataDir, 'daemon.log');
+    if (fs.existsSync(log) && read(log)) t.diagnostic(read(log).slice(-2000));
+    throw error;
+  } finally {
+    try {
+      await mcp?.close();
+    } finally {
+      temp.remove();
+    }
+  }
+}
+
+test('MCP discovery, validation and default policy reject invalid calls before Codex launch', t =>
+  withMock(t, async mcp => {
+    const { rpc, raw, trace, dataDir, workspace, tool } = mcp;
+    await checkDiscovery(mcp);
+    assert.deepEqual(await rpc('ping'), {});
+    await assert.rejects(rpc('resources/read', { uri: 'unknown' }), { code: -32002 });
+    await assert.rejects(rpc('unknown'), { code: -32601 });
+    await assert.rejects(rpc('tools/call', {}), { code: -32602 });
+    for (const effort of lower) {
+      const failure = await raw('worker_spawn', { workspace, name: 'bad', brief: 'brief', effort });
+      assert.equal(failure.isError, true);
+      assert.match(failure.structuredContent.error, /effort/);
+    }
+    for (const [name, args] of [
+      ['worker_spawn', { name: 'no-brief' }], ['worker_wait', { swarmId: 's', timeoutSeconds: 301 }],
+      ['worker_spawn', { name: 'n', brief: 'X', sandbox: 'read-only' }], ['health', {}],
+      ['worker_fork', { swarmId: 's', sourceWorker: 'a', newName: 'b', brief: 'X', effort: 'low' }],
+      ['codex_review', { workspace, effort: 'low' }], ['board_post', { swarmId: 's', text: 1 }],
+    ]) assert.equal((await raw(name, args)).isError, true);
+    assert.ok(!fs.existsSync(path.join(dataDir, 'daemon.pid')));
+    const badModel = await raw('worker_spawn', { name: 'bad', brief: 'brief', workspace, model: 'disallowed' });
+    assert.equal(badModel.isError, true);
+    assert.match(badModel.structuredContent.error, /Model/);
+    assert.deepEqual((await tool('swarm_status')).swarms, []);
+    assert.deepEqual(trace(), []);
+  }));
+
+test('MCP, daemon and mock Codex exchange tool calls through spawn, wait, steer, fork and close', t =>
+  withMock(t, async mcp => {
+    const { tool, raw, trace, dataDir, create } = mcp;
+    await checkDiscovery(mcp);
+    const { swarmId } = await create();
+    const pid = Number(read(path.join(dataDir, 'daemon.pid')));
+    assert.ok(pid > 1 && pid !== process.pid);
+    assert.ok(fs.statSync(path.join(dataDir, 'daemon.sock')).isSocket());
+    assert.equal(hook(mcp, 'pre-tool', invoke('self'), true).decision, 'deny');
+    const posted = await tool('board_post', { swarmId, text: 'First ✅', kind: 'brief' });
+    const reader = await tool('worker_spawn', {
+      swarmId, name: 'Reader', brief: 'read', role: 'analyst', mode: 'readonly', owns: ['notes'],
+      mustNotTouch: ['src'], doneCriteria: ['evidence'], verification: ['inspect'],
+    });
+    assert.equal(reader.worker.model, model);
+    assert.equal(reader.worker.effort, 'xhigh');
+    const first = await waitForWorker(tool, reader, posted.seq, 10);
+    assert.equal(first.worker.handoff.summary, 'finished read');
+    assert.deepEqual(first.messages.map(m => m.kind), ['message', 'report']);
+    assert.deepEqual(first.messages[0].to, ['coordinator']);
+    const start = trace().find(m => m.method === 'thread/start').params;
+    assert.equal(start.sandbox, 'read-only');
+    assert.equal(start.config['agents.enabled'], false);
+    for (const token of ['notes', 'src', 'evidence', 'inspect']) assert.ok(start.developerInstructions.includes(token));
+    assert.deepEqual(trace().filter(r => r.tool).map(r => r.tool), ['board_read', 'worker_status', 'board_post', 'worker_report']);
+    assert.equal(trace().find(r => r.tool === 'board_read').result.messages[0].text, 'First ✅');
+    const follow = await tool('worker_steer', { swarmId, name: 'reader', message: 'more' });
+    assert.equal(follow.threadId, reader.threadId);
+    assert.notEqual(follow.turnId, reader.turnId);
+    const second = await waitForWorker(tool, follow, first.headSeq, 10);
+    assert.equal(second.worker.handoff.summary, 'finished more');
+    assert.equal(trace().filter(r => r.method === 'thread/start').length, 1);
+    const fork = await tool('worker_fork', {
+      swarmId, sourceWorker: 'reader', newName: 'verifier', role: 'reviewer', brief: 'verify', effort: 'max',
+    });
+    assert.notEqual(fork.threadId, reader.threadId);
+    assert.equal(fork.mode, 'readonly');
+    assert.equal(trace().find(r => r.method === 'thread/fork').params.threadId, reader.threadId);
+    const third = await waitForWorker(tool, fork, second.headSeq, 10);
+    assert.equal(third.worker.handoff.summary, 'finished verify');
+    const dashboard = await tool('open_board', { hostConversationId: conversation });
+    checkDashboard(dashboard, ['reader', 'verifier']);
+    assert.equal(dashboard.health.pid, pid);
+    assert.equal(dashboard.health.codex.userAgent, 'mock-codex');
+    assert.equal(dashboard.health.respectSystemProxyActive, true);
+    assert.equal(dashboard.health.activeWorkers, 0);
+    assert.equal(dashboard.board.headSeq, third.headSeq);
+    const result = await tool('worker_result', { swarmId, name: 'reader', logTailLines: 1 });
+    assert.equal(result.finalMessage, 'finished more');
+    assert.equal(result.logTail, 'finished more');
+    const board = await tool('board_read', { swarmId, sinceSeq: second.headSeq, limit: 1 });
+    assert.equal(board.messages.length, 1);
+    assert.equal(board.messages[0].from, 'verifier');
+    assert.equal(board.workers.length, 2);
+    await checkClosed(tool, swarmId, dataDir);
+    assert.equal(hook(mcp, 'pre-tool', invoke('self'), true), '');
+    assert.equal((await raw('worker_steer', { swarmId, name: 'reader', message: 'closed' })).isError, true);
+    assert.equal((await raw('board_post', { swarmId, text: 'closed' })).isError, true);
+  }));
+
+test('effort override propagates through MCP discovery, validation, daemon and turn/start', t =>
+  withMock(t, async mcp => {
+    const { tool, create, trace } = mcp;
+    await checkDiscovery(mcp, [...lower, ...upper]);
+    const { swarmId } = await create();
+    for (const effort of lower) {
+      const worker = await tool('worker_spawn', { swarmId, name: effort, brief: 'opt-in', effort });
+      await waitForWorker(tool, worker, 0, 10);
+    }
+    assert.deepEqual(trace().filter(r => r.method === 'turn/start').map(r => r.params.effort), lower);
+  }, { CODEX_SWARM_ALLOW_ALL_EFFORTS: '1' }));
+
+test('dashboard tools share the daemon, mid-turn steer wakes an outstanding wait and cancel archives the thread', t =>
+  withMock(t, async mcp => {
+    const { tool, raw, create, trace } = mcp;
+    const { swarmId } = await create();
+    const args = { swarmId, name: 'busy' };
+    const initial = await tool('worker_spawn', { ...args, brief: 'hold', mode: 'shared', effort: 'ultra' });
+    assert.equal(hook(mcp, 'stop', { conversationId: conversation }, true).decision, 'continue');
+    assert.equal((await raw('swarm_status', { swarmId, close: true })).isError, true);
+    assert.equal((await raw('worker_spawn', { ...args, brief: 'duplicate' })).isError, true);
+    const waiting = tool('worker_wait', { swarmId, boardSince: 0, timeoutSeconds: 5 });
+    const steer = await tool('ui_steer', { ...args, message: 'update' });
+    assert.equal(steer.steered, true);
+    assert.equal(steer.turnId, initial.turnId);
+    const wakeup = await waiting;
+    assert.equal(wakeup.reason, 'board');
+    assert.equal(wakeup.board.messages[0].text, '@coordinator finished update');
+    await waitForWorker(tool, initial, wakeup.board.headSeq, 10);
+    const snap = await tool('ui_snapshot', { swarmId });
+    assert.equal(snap.workers[0].tokenUsage.total.totalTokens, 42);
+    const detail = await tool('ui_worker_detail', { ...args, tailLines: 50 });
+    assert.equal(detail.worker.name, args.name);
+    assert.ok(detail.events.some(e => e.method === 'turn/started'));
+    assert.ok(detail.events.some(e => e.method === 'turn/completed'));
+    assert.equal(detail.logTail, 'finished update');
+    const post = await tool('ui_post_board', { swarmId, text: '@busy please check', steer: false });
+    assert.deepEqual(post.message.to, ['busy']);
+    // The mention wakes the idle worker on the same thread.
+    const got = await tool('worker_result', args);
+    const reply = await waitForWorker(tool, got, post.seq, 10);
+    assert.notEqual(reply.worker.turnId, initial.turnId);
+    assert.equal(reply.worker.threadId, initial.threadId);
+    assert.match(reply.worker.handoff.summary, /please check/);
+    assert.equal(trace().filter(r => r.method === 'turn/start').length, 2);
+    const resumed = await tool('worker_steer', { ...args, message: 'hold' });
+    assert.equal(resumed.status, 'working');
+    const cancelled = await tool('worker_cancel', args);
+    assert.equal(cancelled.status, 'cancelled');
+    assert.ok(trace().some(r => r.method === 'turn/interrupt' && r.params.turnId === resumed.turnId));
+    const killed = await tool('ui_cancel', { ...args, kill: true });
+    assert.equal(killed.worker.killed, true);
+    assert.ok(trace().some(r => r.method === 'thread/archive'));
+    assert.equal((await raw('ui_steer', { ...args, message: 'again' })).isError, true);
+    assert.equal(hook(mcp, 'stop', { conversationId: conversation }, true), '');
+  }));
+
+test('worker_worktree and UI detail agree on the patch, merged branch and cleanup', t =>
+  withMock(t, async ({ create, tool, raw, workspace, git }) => {
+    const { swarmId } = await create();
+    const args = { swarmId, name: 'writer' };
+    const writer = await tool('worker_spawn', { ...args, mode: 'worktree', brief: 'write' });
+    await waitForWorker(tool, writer, 0, 10);
+    const diff = await tool('worker_worktree', { ...args, action: 'diff' });
+    assert.match(diff.diffText, /^\+mock change$/m);
+    const detail = await tool('ui_worker_detail', args);
+    assert.deepEqual(detail.diff, diff);
+    assert.deepEqual(detail.filesChanged, ['mock.txt']);
+    const verifier = await tool('worker_fork', {
+      swarmId, sourceWorker: args.name, newName: 'verifier', brief: 'hold', mode: 'readonly',
+    });
+    assert.equal(verifier.worker.cwd, writer.worktree.workerCwd);
+    assert.equal((await raw('worker_worktree', { ...args, action: 'cleanup' })).isError, true);
+    const verification = await tool('worker_steer', { swarmId, name: 'verifier', message: 'inspect' });
+    await waitForWorker(tool, verification, 0, 10);
+    assert.ok((await tool('worker_worktree', { ...args, action: 'merge', strategy: 'merge' })).merged);
+    assert.equal(read(path.join(workspace, 'mock.txt')), 'mock change\n');
+    assert.ok((await tool('worker_worktree', { ...args, action: 'cleanup' })).removed);
+    assert.equal(git('branch', '--list', writer.worktree.branchName), '');
+    const after = await tool('ui_worker_detail', args);
+    assert.equal(after.worker.worktree, null);
+    assert.equal(after.worker.worktreeRemoved, true);
+    assert.equal((await tool('ui_worker_detail', { swarmId, name: 'verifier' })).worker.worktreeRemoved, true);
+    assert.equal((await raw('worker_steer', { swarmId, name: 'verifier', message: 'resume' })).isError, true);
+    assert.equal((await raw('worker_steer', { ...args, message: 'again' })).isError, true);
+  }, { CODEX_SWARM_WRITE_SANDBOX: 'workspace-write' }));
+
+test('native and custom review route correctly, handling early notifications and already-completed turns', t =>
+  withMock(t, async ({ tool, raw, create, workspace, trace, git }) => {
+    const { swarmId } = await create();
+    const args = { workspace, swarmId, timeoutSeconds: 5 };
+    const commit = git('rev-parse', 'HEAD');
+    for (const target of [{ target: 'uncommitted' }, { target: 'baseBranch', baseBranch: 'main' }, { target: 'commit', commit }]) {
+      const review = await tool('codex_review', { ...args, ...target });
+      assert.equal(review.timedOut, false);
+      assert.equal(review.review.summary, 'Review found an issue.');
+      assert.deepEqual(review.findings, [{ severity: 'High', location: 'seed.txt:1', title: 'Missing check', body: 'Restore the check.' }]);
+    }
+    assert.deepEqual(trace().filter(r => r.method === 'review/start').map(r => r.params.target), [
+      { type: 'uncommittedChanges' }, { type: 'baseBranch', branch: 'main' }, { type: 'commit', sha: commit, title: null },
+    ]);
+    const custom = await tool('codex_review', { ...args, target: 'custom', customPrompt: 'focus' });
+    assert.deepEqual(custom.review, { summary: 'Custom review', findings: [] });
+    assert.equal((await raw('codex_review', { ...args, target: 'commit' })).isError, true);
+  }));
+
+test('daemon reconnect resumes a persisted thread, rejects unlisted RPCs and leaves idle hooks clear', t =>
+  withMock(t, async ({ dataDir, tool, create, trace }) => {
+    const { swarmId } = await create();
+    const args = { swarmId, name: 'persistent' };
+    const initial = await tool('worker_spawn', { ...args, brief: 'first' });
+    const first = await waitForWorker(tool, initial, 0, 10);
+    const peer = new DaemonClient({ dataDir });
+    try {
+      const health = await peer.call('health');
+      assert.equal(health.pid, Number(read(path.join(dataDir, 'daemon.pid'))));
+      await assert.rejects(peer.call('close'), { code: -32601 });
+      await assert.rejects(peer.call('workerSpawn', { ...args, name: 'other', brief: 'test', effort: 'low' }), /Effort/);
+      await stopDaemon(dataDir);
+      const next = await tool('worker_steer', { ...args, message: 'after restart' });
+      assert.equal(next.threadId, initial.threadId);
+      const second = await waitForWorker(tool, next, first.headSeq, 10);
+      assert.equal(second.worker.handoff.summary, 'finished after restart');
+      assert.equal(trace().filter(r => r.method === 'thread/resume').length, 1);
+      assert.notEqual((await peer.call('health')).pid, health.pid);
+      await checkClosed(tool, swarmId, dataDir);
+    } finally {
+      peer.close();
+    }
+  }));
+
+test('failed and interrupted turns wake waiters and interruptFirst starts a fresh turn', t =>
+  withMock(t, async ({ tool, create, trace }) => {
+    const { swarmId } = await create();
+    const args = { swarmId, name: 'reader' };
+    const failed = await tool('worker_spawn', { ...args, brief: 'fail' });
+    const result = await tool('worker_wait', { swarmId, timeoutSeconds: 2 });
+    assert.equal(result.reason, 'failed');
+    assert.equal(result.workers[0].error, 'mock failure');
+    const busy = await tool('worker_steer', { ...args, message: 'hold' });
+    assert.equal(busy.threadId, failed.threadId);
+    const pending = tool('worker_wait', { swarmId, timeoutSeconds: 3 });
+    const reset = await tool('worker_steer', { ...args, interruptFirst: true, message: 'fresh' });
+    assert.equal((await pending).reason, 'cancelled');
+    assert.notEqual(reset.turnId, busy.turnId);
+    assert.equal(reset.threadId, busy.threadId);
+    assert.equal((await waitForWorker(tool, reset, 0, 10)).worker.handoff.summary, 'finished fresh');
+    assert.ok(trace().some(r => r.method === 'turn/interrupt'));
+  }));
+
+test('closing a second swarm leaves the first running swarm visible to conversation hooks', t =>
+  withMock(t, async mcp => {
+    const { create, tool, dataDir } = mcp;
+    const first = await create();
+    const args = { swarmId: first.swarmId, name: 'running' };
+    await tool('worker_spawn', { ...args, brief: 'hold' });
+    const second = await create({ title: 'Other swarm' });
+    await create({ title: 'Unrelated swarm', hostConversationId: 'other' });
+    const filtered = await tool('ui_snapshot', { hostConversationId: conversation });
+    assert.equal(filtered.swarm.swarmId, second.swarmId);
+    assert.equal(filtered.swarms.length, 2);
+    assert.equal(hook(mcp, 'stop', { conversationId: conversation }, true).decision, 'continue');
+    await tool('swarm_status', { swarmId: second.swarmId, close: true });
+    assert.equal(hook(mcp, 'stop', { conversationId: conversation }, true).decision, 'continue');
+    assert.equal(hook(mcp, 'pre-tool', invoke('research'), true).decision, 'deny');
+    await tool('worker_cancel', args);
+    await tool('swarm_status', { swarmId: first.swarmId, close: true });
+    assert.deepEqual(Object.keys(json(path.join(dataDir, 'active-conversations.json'))), ['other']);
+  }));
+
+test('large escaped and multibyte dashboard data stays within budget with recent board and graph intact', async () => {
+  const messages = Array.from({ length: 200 }, (_, i) => ({
+    seq: i + 1, from: 'reader', text: '@coordinator ' + '測\n"'.repeat(1500), kind: 'report',
+  }));
+  const workers = [{ name: 'reader', status: 'waiting' }];
+  const snapshot = { swarm: { swarmId: 's1' }, workers, graph: buildMentionGraph(messages, workers),
+    board: { messages, headSeq: 200 } };
+  const response = await callTool({ call: async () => snapshot }, 'open_board', {});
+  assert.ok(!response.isError);
+  assert.equal(response.structuredContent.truncated, true);
+  checkDashboard(response.structuredContent, ['reader']);
+  assert.equal(response.structuredContent.board.messages.at(-1).seq, 200);
+  assert.equal(response.structuredContent.graph.edges[0].count, 200);
+});
+
+test('queued @mentions reserve the next turn before worker_wait declares completion', t =>
+  withMock(t, async ({ create, tool, trace }) => {
+    const { swarmId } = await create();
+    const args = { swarmId, name: 'alice' };
+    const initial = await tool('worker_spawn', { ...args, brief: 'hold' });
+    const pending = tool('worker_wait', { swarmId, timeoutSeconds: 5, waitFor: 'all' });
+    await tool('board_post', { swarmId, text: '@alice second job' });
+    await tool('worker_steer', { ...args, message: 'finish without reading' });
+    const wake = await pending;
+    assert.ok(['board', 'completed'].includes(wake.reason));
+    assert.notEqual(wake.workers[0].turnId, initial.turnId);
+    const finished = await waitForWorker(tool, { ...wake.workers[0], swarmId }, wake.board.headSeq, 10);
+    assert.match(finished.worker.handoff.summary, /second job/);
+    assert.equal(trace().filter(r => r.method === 'turn/start').length, 2);
+  }));
+
+test('unexpected mock exit fails the busy worker and a new app-server resumes its persistent thread', t =>
+  withMock(t, async ({ create, tool, trace }) => {
+    const { swarmId } = await create();
+    const args = { swarmId, name: 'resume' };
+    const initial = await tool('worker_spawn', { ...args, brief: 'hold' });
+    const pending = tool('worker_wait', { swarmId, timeoutSeconds: 5 });
+    process.kill(trace().find(r => r.pid).pid, 'SIGKILL');
+    const failure = await pending;
+    assert.equal(failure.reason, 'failed');
+    assert.match(failure.workers[0].error, /app-server exited/);
+    const next = await tool('worker_steer', { ...args, message: 'recover' });
+    assert.equal(next.threadId, initial.threadId);
+    assert.equal((await waitForWorker(tool, next, 0, 10)).worker.handoff.summary, 'finished recover');
+    assert.equal(trace().filter(r => r.pid).length, 2);
+    assert.equal(trace().filter(r => r.method === 'thread/resume').length, 1);
+  }));
+
+test('MCP framing counts UTF-8 bytes and respects each request format and notification', t => {
+  const { env, dataDir, workspace } = temporary(t);
+  const frame = value => {
+    const body = JSON.stringify(value);
+    return 'Content-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
+  };
+  const request = { jsonrpc: '2.0', id: '測試', method: 'ping' };
+  const input = frame(request) + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n'
+    + JSON.stringify({ ...request, id: 2 }) + '\n';
+  const run = spawnSync(process.execPath, [script('mcp-server.mjs'), '--data-dir', dataDir], {
+    cwd: workspace, env, input, encoding: 'utf8', timeout: 5000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const response = { jsonrpc: '2.0', id: request.id, result: {} };
+  assert.equal(run.stdout, frame(response) + JSON.stringify({ ...response, id: 2 }) + '\n');
+  assert.ok(!fs.existsSync(path.join(dataDir, 'daemon.pid')));
+});

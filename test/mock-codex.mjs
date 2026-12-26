@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+// A real stdio peer. Fail the turn if the controller sends an incompatible
+// message, including a malformed reply to a server-initiated tool request.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+
+assert.deepEqual(process.argv.slice(2), ['--enable', 'respect_system_proxy', 'app-server', '--stdio']);
+const trace = entry => fs.appendFileSync(process.env.MOCK_TRACE, JSON.stringify(entry) + '\n');
+trace({ pid: process.pid });
+const send = message => process.stdout.write(JSON.stringify(message) + '\n');
+const threads = new Map();
+const pending = new Map();
+let nextThread = 1;
+let nextTurn = 1;
+let nextCall = 1;
+let initialized = false;
+
+function request(id, method, params) {
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    send({ id, method, params });
+  });
+}
+
+async function perform(threadId, turnId, text, requestId) {
+  const ids = { threadId, turnId };
+  const notify = (method, params) => send({ method, params: { ...ids, ...params } });
+  const finish = (status, error = null) => send({
+    method: 'turn/completed', params: { threadId, turn: { id: turnId, status, error, items: [] } },
+  });
+  async function dynamic(tool, args, id = 'call-' + nextCall++) {
+    const reply = await request(id, 'item/tool/call', {
+      ...ids, callId: String(id), namespace: null, tool, arguments: args,
+    });
+    assert.equal(reply.success, true, JSON.stringify(reply));
+    assert.equal(reply.contentItems.length, 1);
+    assert.equal(reply.contentItems[0].type, 'inputText');
+    const result = JSON.parse(reply.contentItems[0].text);
+    trace({ tool, ...ids, result });
+    return result;
+  }
+  try {
+    // Exercise distinct client/server request ID spaces before turn/start resolves.
+    const read = dynamic('board_read', { since_seq: 0 }, requestId);
+    if (requestId) send({ id: requestId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
+    const board = await read;
+    assert.ok(Array.isArray(board.messages));
+    assert.ok((await dynamic('worker_status', {})).workers.length);
+    const writing = text === 'write';
+    if (writing) fs.writeFileSync(path.join(threads.get(threadId).cwd, 'mock.txt'), 'mock change\n');
+    const summary = 'finished ' + text.replaceAll('@', '');
+    const post = await dynamic('board_post', { text: '@coordinator ' + summary });
+    assert.ok(post.seq > board.headSeq);
+    const report = await dynamic('worker_report', {
+      status: 'done', summary, verification: 'mock verified', files_changed: writing ? ['mock.txt'] : [], blockers: [],
+    });
+    assert.equal(report.reported, true);
+    assert.ok(report.seq > post.seq);
+    notify('item/agentMessage/delta', { delta: summary });
+    notify('item/completed', { item: { type: 'agentMessage', text: summary } });
+    notify('thread/tokenUsage/updated', { tokenUsage: { total: { totalTokens: 42 } } });
+    finish('completed');
+  } catch (error) {
+    finish('failed', { message: error.message });
+  }
+}
+
+function handle({ id, method, params: p, error, result }) {
+  if (!method) {
+    const call = pending.get(id);
+    assert.ok(call, 'unexpected server reply');
+    pending.delete(id);
+    if (error) call.reject(new Error(error.message));
+    else call.resolve(result);
+    return;
+  }
+  trace({ method, params: p });
+  const reply = result => send({ id, result });
+  if (method === 'initialize') {
+    assert.equal(p.capabilities.experimentalApi, true);
+    return reply({ userAgent: 'mock-codex', codexHome: process.env.CODEX_HOME });
+  }
+  if (method === 'initialized') {
+    initialized = true;
+    return;
+  }
+  assert.ok(initialized);
+  if (method === 'experimentalFeature/list') {
+    return reply(p.cursor ? { data: [{ name: 'respect_system_proxy', enabled: true }] }
+      : { data: [], nextCursor: 'page-2' });
+  }
+  if (['thread/start', 'thread/fork', 'thread/resume'].includes(method)) {
+    if (method === 'thread/start') {
+      assert.deepEqual(p.dynamicTools.map(t => t.name).sort(), ['board_post', 'board_read', 'worker_report', 'worker_status']);
+      for (const t of p.dynamicTools) {
+        assert.equal(t.type, 'function');
+        assert.equal(t.inputSchema.type, 'object');
+      }
+      assert.equal(p.ephemeral, false);
+    }
+    if (method === 'thread/fork') assert.ok(threads.has(p.threadId));
+    assert.equal(p.model, 'gpt-6.3-astra');
+    assert.ok(['read-only', 'workspace-write', 'danger-full-access'].includes(p.sandbox));
+    assert.equal(p.approvalPolicy, 'never');
+    assert.ok(p.config.model_reasoning_effort);
+    const threadId = method === 'thread/resume' ? p.threadId : 'thread-' + nextThread++;
+    threads.set(threadId, p);
+    return reply({ thread: { id: threadId }, model: p.model, reasoningEffort: p.config.model_reasoning_effort });
+  }
+  const { threadId } = p;
+  const thread = threads.get(threadId);
+  assert.ok(thread);
+  if (method === 'thread/archive') {
+    threads.delete(threadId);
+    return reply({});
+  }
+  if (method === 'turn/interrupt') {
+    assert.equal(p.turnId, thread.active);
+    reply({});
+    return send({ method: 'turn/completed', params: { threadId, turn: { id: p.turnId, status: 'interrupted' } } });
+  }
+  if (method === 'turn/steer') {
+    assert.equal(p.expectedTurnId, thread.active);
+    reply({ turnId: thread.active });
+    if (p.input[0].text === 'finish without reading') {
+      return send({ method: 'turn/completed', params: { threadId, turn: { id: thread.active, status: 'completed' } } });
+    }
+    return void perform(threadId, thread.active, p.input[0].text);
+  }
+  const turnId = 'turn-' + nextTurn++;
+  thread.active = turnId;
+  const turn = { id: turnId, status: 'inProgress', items: [] };
+  // Early notifications must be buffered until the turn ID is known.
+  send({ method: 'turn/started', params: { threadId, turn } });
+  if (method === 'review/start') {
+    assert.equal(p.delivery, 'inline');
+    assert.ok(['baseBranch', 'uncommittedChanges', 'commit'].includes(p.target.type));
+    const review = 'Review found an issue.\nFull review comments:\n- [P1] Missing check — seed.txt:1\n  Restore the check.';
+    send({ method: 'item/completed', params: { threadId, turnId, item: { type: 'exitedReviewMode', review } } });
+    send({ method: 'turn/completed', params: { threadId, turn: { ...turn, status: 'completed' } } });
+    return reply({ turn, reviewThreadId: threadId });
+  }
+  assert.equal(method, 'turn/start');
+  assert.equal(p.cwd, thread.cwd);
+  assert.equal(p.effort, thread.config.model_reasoning_effort);
+  assert.equal(p.model, thread.model);
+  assert.equal(p.input[0].type, 'text');
+  assert.deepEqual(p.input[0].text_elements, []);
+  assert.equal(p.sandboxPolicy.type, { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
+    'danger-full-access': 'dangerFullAccess' }[thread.sandbox]);
+  if (p.outputSchema) {
+    assert.deepEqual(p.outputSchema.required, ['summary', 'findings']);
+    return reply({ turn: { ...turn, status: 'completed', items: [
+      { type: 'agentMessage', text: JSON.stringify({ summary: 'Custom review', findings: [] }) },
+    ] } });
+  }
+  const text = p.input[0].text;
+  if (text === 'hold') return reply({ turn });
+  if (text === 'fail') return reply({ turn: { ...turn, status: 'failed', error: { message: 'mock failure' } } });
+  void perform(threadId, turnId, text, id);
+}
+
+createInterface({ input: process.stdin }).on('line', line => handle(JSON.parse(line)));

@@ -1,0 +1,32 @@
+import { readFileSync } from 'node:fs';
+import { resolveDataDir } from './lib/config.mjs';
+import { StateStore } from './lib/state-store.mjs';
+
+async function stop(payload) {
+  if (payload.continuationActive === true) return;
+  const conversation = payload.rootConversationId || payload.conversationId;
+  if (!conversation) return;
+  const store = new StateStore(resolveDataDir([]));
+  const active = await store.getConversationActive(conversation);
+  if (!active) return;
+  const ids = new Set([active.swarmId]);
+  for (const swarm of store.listSwarms({ hostConversationId: conversation, status: 'active' })) {
+    ids.add(swarm.swarmId);
+  }
+  const running = [];
+  for (const id of ids) {
+    const workers = Object.values(store.getWorkers(id)).filter(w => w.status === 'working' || w.status === 'starting');
+    if (workers.length) running.push(`${id} (${workers.map(w => w.name).join(', ')})`);
+  }
+  if (!running.length) return;
+  process.stdout.write(JSON.stringify({
+    decision: 'continue',
+    reason: `Codex Swarm workers are still running in ${running.join(', ')}. Call worker_wait on codex-swarm_hub to collect their results (or worker_cancel to stop them) before finishing.`,
+  }));
+}
+
+try {
+  await stop(JSON.parse(readFileSync(0, 'utf8')));
+} catch {
+  // Without reliable state, allow the conversation to finish.
+}
