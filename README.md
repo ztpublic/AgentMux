@@ -49,11 +49,18 @@ Antigravity (Gemini Coordinator)
 - [OpenAI Codex CLI](https://github.com/openai/codex) (`v0.180.0+`, authenticated via `codex login`)
 - Node.js `>= 20` (or Antigravity's bundled Node runtime)
 
-### Local Install (Symlink or Copy)
+### Install
+
+#### One-command install (Antigravity CLI)
 
 ```bash
-git clone <your-repo-url> ~/projects/codex-swarm
-ln -s ~/projects/codex-swarm ~/.gemini/config/plugins/codex-swarm
+agy plugin install https://github.com/ztpublic/codex-subagents
+```
+
+#### Manual install (App or CLI)
+
+```bash
+git clone https://github.com/ztpublic/codex-subagents.git ~/.gemini/config/plugins/codex-swarm
 ```
 
 Validate with Antigravity CLI:
@@ -62,7 +69,7 @@ Validate with Antigravity CLI:
 agy plugin validate ~/.gemini/config/plugins/codex-swarm --strict --json
 ```
 
-Antigravity automatically discovers the plugin directory under `~/.gemini/config/plugins/codex-swarm/`—no manual edits to `config.json` required.
+Antigravity automatically discovers the plugin directory under `~/.gemini/config/plugins/codex-swarm/`—no `npm install`, no build step, and no manual edits to `config.json` required.
 
 ---
 

@@ -4,6 +4,14 @@
   "description": "Antigravity plugin for orchestrating parallel OpenAI Codex workers over app-server from Gemini, with a shared board, Git worktree isolation, and a live MCP App dashboard.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/ztpublic/codex-subagents#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ztpublic/codex-subagents.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ztpublic/codex-subagents/issues"
+  },
   "engines": {
     "node": ">=20.0.0"
   },

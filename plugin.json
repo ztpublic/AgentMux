@@ -11,6 +11,12 @@
     "/codex-review Run an independent adversarial code review of my uncommitted changes"
   ],
   "disabled": false,
+  "author": {
+    "name": "ztpublic",
+    "url": "https://github.com/ztpublic"
+  },
+  "homepage": "https://github.com/ztpublic/codex-subagents#readme",
+  "repository": "https://github.com/ztpublic/codex-subagents",
   "license": "MIT",
   "keywords": [
     "codex",
