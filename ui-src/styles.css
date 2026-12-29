@@ -101,7 +101,27 @@ section:not(#overview) { height: 100%; display: flex; flex-direction: column; ga
 .metric .row { color: var(--muted); font-size: 12px; gap: 6px }
 .metric svg { color: var(--tone, var(--muted)) }
 .metric strong { font-weight: 610; font-size: clamp(18px, 2.5vw, 24px); line-height: 1.2; letter-spacing: -.03em }
-#cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 308px), 1fr)); gap: 14px; margin: 12px 0 5px }
+#desktop { margin-bottom: 24px }
+#desktop .section-title { flex-wrap: wrap }
+#desktop .section-title span:last-child { margin-left: auto }
+.workspace-group { margin-top: 20px }
+.workspace-heading { gap: 7px; color: var(--muted) }
+.workspace-heading strong { color: var(--text); max-width: 60%; flex-shrink: 0 }
+.workspace-heading .icon { color: var(--blue) }
+.workspace-heading .truncate:last-child { margin-left: auto; direction: rtl; unicode-bidi: plaintext }
+.session-card { cursor: pointer }
+.session-card .session-link { padding: 0; border: none; border-radius: 3px; background: transparent; font: inherit; max-width: 100%; vertical-align: top }
+.session-link .icon { width: 14px; height: 14px; color: var(--blue) }
+.session-card:is(:hover, :focus-within) .session-link { background: transparent; color: var(--blue) }
+.session-card:is(:hover, :focus-within) .session-link span { text-decoration: underline; text-underline-offset: 3px }
+.session-card .identity p { margin-top: 3px }
+.session-card code { font-size: 11px }
+.task-summary p { color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden }
+.session-card .footer { align-items: flex-start; justify-content: space-between; gap: 10px }
+.session-card .footer .row { color: var(--muted); gap: 4px; font-size: 11.5px }
+.session-card .footer .icon { width: 13px; height: 13px }
+.session-card time { color: var(--text); font-size: 12px; font-weight: 500 }
+#cards, .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 308px), 1fr)); gap: 14px; margin: 12px 0 5px }
 .card { background: var(--bg); border: 1px solid var(--border); border-radius: 13px; padding: 16px; display: flex; flex-direction: column; min-width: 0; gap: 12px; box-shadow: 0 2px 4px #14254706 }
 .card:hover { border-color: color-mix(in srgb, var(--blue) 40%, var(--border)) }
 .avatar { height: 34px; width: 34px; border-radius: 10px; background: var(--shade); color: var(--tone); flex: none; display: grid; place-items: center; font-weight: 650; letter-spacing: -.02em; font-size: 12px }
@@ -165,6 +185,29 @@ dialog { color: var(--text); background: var(--bg); max-width: min(360px, 90%); 
 dialog::backdrop { background: #0b152b66 }
 dialog p { margin: 10px 0 20px }
 dialog .row { justify-content: flex-end }
+.session-actions { justify-content: flex-end; flex-wrap: wrap }
+.session-actions button { font-size: 12px; padding: 5px 10px }
+.session-actions .chat-button { color: var(--blue); background: var(--info); border-color: transparent }
+#session-dialog { padding: 0; width: 680px; max-width: calc(100vw - 16px); height: min(810px, 94dvh); max-height: 96dvh }
+#session-dialog[open] { display: flex; flex-direction: column }
+.chat-head, .chat-bottom, #chat-questions { padding: 14px; flex: none }
+.chat-head { border-bottom: 1px solid var(--border) }
+#chat-close { font-size: 20px; padding: 0 8px; border: none }
+#chat-feed, #chat-questions { overflow: auto; overscroll-behavior: contain }
+#chat-feed { flex: 1; background: var(--subtle); padding: 14px; min-height: 60px }
+#chat-older { display: block; margin: 0 auto 12px }
+#chat-messages > div { white-space: pre-wrap; overflow-wrap: anywhere; width: fit-content; max-width: 96%; margin-bottom: 10px; padding: 10px 13px; background: var(--bg); border-radius: 12px }
+#chat-messages .user { margin-left: auto; background: var(--info) }
+#chat-messages strong { display: block; margin-bottom: 4px; font-size: 11px; color: var(--muted) }
+#chat-questions { max-height: 30dvh; border-top: 1px solid var(--border) }
+#chat-questions label { display: block; margin-bottom: 8px; overflow-wrap: anywhere }
+#chat-questions input, #chat-input { display: block; width: 100%; margin-top: 5px }
+.chat-bottom { border-top: 1px solid var(--border); display: grid; gap: 8px }
+.chat-bottom .row { flex-wrap: wrap }
+#chat-interrupt { margin-right: auto }
+#chat-notice { overflow-wrap: anywhere; color: var(--blue) }
+#chat-notice.error { color: var(--red) }
+#chat-input { resize: vertical; max-height: 22dvh; margin: 0 }
 
 #topology { background: radial-gradient(var(--border) .85px, transparent 1px) center/17px 17px var(--subtle); border: 1px solid var(--border); border-radius: 13px; display: flex }
 #topology > svg { margin: auto; flex: none; display: block; font-family: inherit; font-size: 12px }

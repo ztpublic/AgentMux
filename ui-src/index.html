@@ -50,6 +50,7 @@
   <div id="connection" role="alert" hidden></div>
   <div id="notice" role="status" hidden><span></span><button aria-label="Dismiss">×</button></div>
   <main>
+    <div id="desktop" role="region" aria-label="Codex sessions" hidden></div>
     <section id="empty" class="blank"><svg aria-hidden="true"><use href="#hub"/></svg><h2>Connecting to Codex Swarm…</h2><p></p></section>
     <section id="overview" aria-label="Overview" hidden>
       <div id="goal"></div>
@@ -91,6 +92,24 @@
       <div id="legend" class="row"></div>
     </section>
   </main>
+  <dialog id="session-dialog" aria-labelledby="session-title">
+    <div class="row chat-head"><div class="identity"><h2 id="session-title" class="truncate"></h2>
+      <div class="small truncate" id="session-subtitle"></div></div>
+      <button id="chat-close" aria-label="Close session">×</button></div>
+    <div id="chat-feed" tabindex="0" aria-label="Conversation">
+      <button id="chat-older" hidden>Earlier messages</button>
+      <div id="chat-messages"></div>
+    </div>
+    <div id="chat-questions" hidden></div>
+    <div class="chat-bottom">
+      <div id="chat-hint" class="small"></div>
+      <div id="chat-notice" role="status" hidden></div>
+      <textarea id="chat-input" maxlength="16000" rows="3" aria-label="Message"></textarea>
+      <div class="row"><button id="chat-interrupt" class="danger" hidden>Interrupt</button>
+        <button id="chat-desktop" hidden>Open in Codex</button>
+        <button id="chat-send" class="primary" hidden>Send</button></div>
+    </div>
+  </dialog>
   <dialog id="confirm-kill">
     <h2>Kill worker?</h2>
     <p></p>

@@ -7,7 +7,7 @@ async function preTool(payload) {
   if (!conversation || payload.toolCall?.name !== 'invoke_subagent') return;
   const store = new StateStore(resolveDataDir([]));
   const active = await store.getConversationActive(conversation);
-  if (!active) return;
+  if (!active || store.getSwarm(active.swarmId)?.background) return;
 
   const args = payload.toolCall.args;
   const requests = Array.isArray(args?.Subagents) ? args.Subagents : [args];

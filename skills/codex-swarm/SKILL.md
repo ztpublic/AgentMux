@@ -23,7 +23,7 @@ Call via `call_mcp_tool` with `ServerName: "codex-swarm_hub"`:
 | ToolName | Purpose & Key Arguments |
 |---|---|
 | `swarm_create` | Start a swarm: `{ title, goal, workspace, hostConversationId }` (pass your Conversation ID so hooks bind cleanly to this session). |
-| `open_board` | Open/refresh the live **Codex Swarm** side-pane dashboard: `{ swarmId }`. |
+| `open_board` | Open the live **Codex Swarm** side pane for this conversation with `{ swarmId, hostConversationId }`. |
 | `worker_spawn` | Launch a non-blocking Codex worker: `{ swarmId, name, role, brief, owns, mustNotTouch, doneCriteria, verification, effort: "xhigh"\|"max"\|"ultra", mode: "readonly"\|"worktree"\|"shared", forkFrom?, allowSubagents? }`. |
 | `worker_wait` | Block reactively until `waitFor: "any"\|"all"` workers finish, hit a blocker, or mention `@coordinator`: `{ swarmId, workers?, waitFor?, timeoutSeconds?, boardSince? }`. |
 | `worker_steer` | Steer a busy worker mid-turn (`turn/steer`) or wake a waiting worker (`turn/start`): `{ swarmId, name, message, interruptFirst? }`. |
@@ -49,7 +49,7 @@ Call via `call_mcp_tool` with `ServerName: "codex-swarm_hub"`:
 
 ### 2. Initialize Swarm & Open Dashboard
 1. Call `swarm_create` with a concise `title`, concrete `goal`, absolute `workspace` path, and your `hostConversationId`.
-2. Call `open_board` with `{ swarmId }` so the user immediately sees the live **Codex Swarm** dashboard in the side pane.
+2. Call `open_board` with `{ swarmId, hostConversationId }` so the user immediately sees the live **Codex Swarm** dashboard in the side pane.
 
 ### 3. Spawn Parallel Workers with Tight Handoff Contracts
 Spawn independent workers in parallel (multiple `worker_spawn` calls in the same turn). Every brief **must** be self-contained and specify:

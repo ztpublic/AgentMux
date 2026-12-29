@@ -47,6 +47,26 @@ async function perform(threadId, turnId, text, requestId) {
     if (requestId) send({ id: requestId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
     const board = await read;
     assert.ok(Array.isArray(board.messages));
+    if (text === 'async-active' || text === 'async-ended') {
+      notify('item/completed', { item: { type: 'agentMessage', id: 'call_color', delivery: 'async',
+        text: 'Which color?', questions: [{ title: 'Which color?', options: ['Blue', 'Red'] }] } });
+      if (text === 'async-ended') finish('completed');
+      return;
+    }
+    if (text.startsWith('<send_user_message_question_reply>')) {
+      const id = JSON.stringify(['request_user_input_async', 'call_color', 0]);
+      assert.deepEqual(JSON.parse(text.split('\n')[1]), [{ questionItemId: id, question: 'Which color?', answer: 'Blue' }]);
+      notify('item/completed', { item: { type: 'userMessage', content: [{ type: 'text', text }] } });
+      text = 'structured reply';
+    }
+    if (text === 'test-question') {
+      const response = await request('input-one', 'item/tool/requestUserInput', {
+        ...ids, itemId: 'input', isBlocking: true,
+        questions: [{ id: 'choice', question: 'Which fixture?', options: [{ label: 'Blue' }] }],
+      });
+      assert.deepEqual(response, { answers: { choice: { answers: ['Blue'] } } });
+      trace({ answered: true, ...ids });
+    }
     assert.ok((await dynamic('worker_status', {})).workers.length);
     const writing = text === 'write';
     if (writing) fs.writeFileSync(path.join(threads.get(threadId).cwd, 'mock.txt'), 'mock change\n');
@@ -91,10 +111,33 @@ function handle({ id, method, params: p, error, result }) {
     return reply(p.cursor ? { data: [{ name: 'respect_system_proxy', enabled: true }] }
       : { data: [], nextCursor: 'page-2' });
   }
+  if (method === 'thread/list' || method === 'thread/read') {
+    if (!process.env.MOCK_THREADS) return send({ id, error: { code: -32601, message: 'Metadata RPC unavailable' } });
+    const { threads } = JSON.parse(fs.readFileSync(process.env.MOCK_THREADS, 'utf8'));
+    if (method === 'thread/read') {
+      assert.equal(p.includeTurns, false);
+      return reply({ thread: threads.find(t => t.id === p.threadId) });
+    }
+    assert.equal(p.archived, false);
+    assert.equal(p.currentAccountOnly, true);
+    if (p.searchTerm === 'error') return send({ id, error: { code: -32602, message: 'Search rejected' } });
+    const start = Number(p.cursor || 0);
+    const data = threads.filter(t => t.cwd === p.cwd && (!p.searchTerm || t.name?.includes(p.searchTerm)));
+    return reply({ data: data.slice(start, start + p.limit),
+      nextCursor: start + p.limit < data.length ? String(start + p.limit) : null });
+  }
+  if (method === 'thread/items/list') return reply({ data: [
+      { type: 'userMessage', content: [{ type: 'text', text: 'previous user input' }] },
+      { type: 'agentMessage', text: 'previous assistant output <img>' },
+      { type: 'userMessage', content: [{ type: 'text', text: '<send_user_message_question_reply>private answer' }] },
+      { type: 'reasoning', text: 'not for chat' }, { type: 'commandExecution', command: 'hidden' },
+    ].reverse().map(item => ({ turnId: 'old-turn', item })), nextCursor: null });
+  if (method === 'thread/queue/list') return reply({ data: [], nextCursor: null });
+  if (method === 'thread/queue/add') return reply({ queuedSubmission: { ...p, id: 'mock-queue-id' } });
   if (['thread/start', 'thread/fork', 'thread/resume'].includes(method)) {
     if (method === 'thread/start') {
-      assert.deepEqual(p.dynamicTools.map(t => t.name).sort(), ['board_post', 'board_read', 'worker_report', 'worker_status']);
-      for (const t of p.dynamicTools) {
+      if (p.developerInstructions) assert.deepEqual(p.dynamicTools.map(t => t.name).sort(), ['board_post', 'board_read', 'worker_report', 'worker_status']);
+      for (const t of p.dynamicTools ?? []) {
         assert.equal(t.type, 'function');
         assert.equal(t.inputSchema.type, 'object');
       }

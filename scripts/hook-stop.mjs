@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolveDataDir } from './lib/config.mjs';
 import { StateStore } from './lib/state-store.mjs';
+import { sidecarReady } from './lib/session-bridge.mjs';
 
 async function stop(payload) {
   if (payload.continuationActive === true) return;
@@ -15,6 +16,7 @@ async function stop(payload) {
   }
   const running = [];
   for (const id of ids) {
+    if (store.getSwarm(id)?.background && sidecarReady(store)) continue;
     const workers = Object.values(store.getWorkers(id)).filter(w => w.status === 'working' || w.status === 'starting');
     if (workers.length) running.push(`${id} (${workers.map(w => w.name).join(', ')})`);
   }

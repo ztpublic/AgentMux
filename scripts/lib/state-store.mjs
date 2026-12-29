@@ -149,6 +149,7 @@ export class StateStore {
     const { swarmId, title, goal, workspace, hostConversationId, status, createdAt, updatedAt, workerCount } = swarm;
     writeJson(this.swarmPath(swarmId, 'swarm.json'), swarm);
     const summary = { swarmId, title, goal, workspace, hostConversationId, status, createdAt, updatedAt, workerCount };
+    if (swarm.sessionGroup) summary.sessionGroup = true;
     const rows = this.listSwarms().filter(row => row.swarmId !== swarmId);
     rows.unshift(summary);
     let closed = 0;
@@ -157,7 +158,7 @@ export class StateStore {
     return swarm;
   }
 
-  createSwarm({ swarmId, title, goal = '', workspace, hostConversationId = null }) {
+  createSwarm({ swarmId, title, goal = '', workspace, hostConversationId = null, background = false, sessionGroup = false }) {
     return this.withLock('index', () => {
       if (this.getSwarm(swarmId)) throw new Error(`Swarm already exists: ${swarmId}`);
       mkdir(this.swarmPath(swarmId, 'workers'));
@@ -165,8 +166,8 @@ export class StateStore {
       atomicWrite(this.swarmPath(swarmId, 'board.jsonl'), '');
       const createdAt = now();
       return this.#saveSwarm({
-        swarmId, title, goal, workspace, hostConversationId, status: 'active',
-        createdAt, updatedAt: createdAt, workerCount: 0,
+        swarmId, title, goal, workspace, hostConversationId, background, status: 'active',
+        createdAt, updatedAt: createdAt, workerCount: 0, ...(sessionGroup && { sessionGroup }),
       });
     });
   }

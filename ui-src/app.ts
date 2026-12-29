@@ -1,3 +1,4 @@
+import { sessionPanel, type Session } from './session-panel';
 import {
   App, applyDocumentTheme, applyHostStyleVariables, McpUiOpenLinkResultSchema,
   type McpUiHostContext,
@@ -26,6 +27,9 @@ type WorkerEvent = {
   };
 };
 type Snapshot = {
+  hostConversationId?: string;
+  desktop?: { sidecarReady: boolean; sessions: Session[] };
+  managedSessions?: Session[];
   swarms?: Swarm[]; swarm?: Swarm | null; workers?: Worker[]; board?: { messages: Message[] };
   graph?: { edges: Edge[] }; truncated?: boolean;
 };
@@ -413,6 +417,113 @@ function graph() {
   highlight(graphSelection);
 }
 
+function elapsed(ms: number) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  return (hours ? hours + 'h ' : '') + (minutes ? minutes % 60 + 'm ' : '') + seconds % 60 + 's';
+}
+
+function updateTimers() {
+  if (document.hidden || tab !== 'overview') return;
+  for (const timer of all('#desktop [data-start]')) {
+    timer.textContent = elapsed(Date.now() - Number(timer.dataset.start));
+  }
+}
+window.setInterval(updateTimers, 1000);
+
+const sessionRows = () => [...(snapshot.desktop?.sessions ?? []), ...(snapshot.managedSessions ?? [])]
+  .sort((a, b) => (Date.parse(b.lastActivity || '') || 0) - (Date.parse(a.lastActivity || '') || 0));
+const chat = sessionPanel(args => call('ui_session', { ...args, hostConversationId }), () => void refresh(), openSession);
+
+let openingSession = false;
+async function openSession(threadId: string) {
+  if (openingSession || !snapshot.desktop?.sessions.some(s => s.threadId === threadId)) return;
+  openingSession = true;
+  try {
+    const { openInHost } = await call<{ openInHost?: string }>('ui_open_session', { threadId, hostConversationId });
+    if (openInHost) {
+      const result = await app.openLink({ url: openInHost }, { timeout: 5000 }).catch(() => ({ isError: true }));
+      if (result.isError) notify('Could not open Codex Desktop. Thread link — ' + openInHost, true, true);
+    }
+  } catch (error) {
+    notify(errorText(error), true, true);
+  } finally {
+    openingSession = false;
+  }
+}
+
+function desktopCard(s: Session, online: boolean) {
+  const c = s.control;
+  const plugin = s.source === 'worker' || c?.owner === 'plugin';
+  const state = online || plugin ? s.status : 'unknown';
+  const route = plugin ? 'Plugin' : c?.owner === 'desktop' ? 'Codex Desktop' : s.allowQueue ? 'Desktop · Queue enabled' : 'Desktop · Read only';
+  const openLabel = c?.canOpen ? 'Open in Codex Desktop' : 'View conversation';
+  const title = s.title || s.threadId;
+  const started = Date.parse(s.runStartedAt || '');
+  const ended = Date.parse(s.runEndedAt || '');
+  const live = Number.isFinite(started) && state === 'working' && !s.runEndedAt;
+  const duration = Number.isFinite(ended - started) ? elapsed(ended - started) : '—';
+  const last = new Date(s.lastActivity || '');
+  const lastText = Number.isFinite(last.getTime()) ? last.toLocaleString(undefined, {
+    month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }) : '—';
+  const dispatch = s.dispatch && !['ended', 'aborted'].includes(s.dispatch.phase) ? s.dispatch : undefined;
+  const question = s.question?.answerIn === 'desktop' ? 'Answer in Codex Desktop'
+    : s.question?.answerIn === 'pending' ? 'Answer submitted' : 'Question received';
+  return `<article class="card session-card" data-thread="${html(s.threadId)}">
+    <div class="row"><div class="identity"><h3>
+      <button type="button" class="session-link" data-key="open-${html(s.threadId)}"
+        title="${openLabel} · ${html(title)}" aria-label="${openLabel} · ${html(title)}">
+        <span class="truncate">${html(title)}</span>${icon(c?.canOpen ? 'open' : 'chat')}</button></h3>
+      <p class="small">${s.parentThreadId ? 'Subagent · ' : ''}${route}
+        · <code title="${html(s.threadId)}">${html(s.threadId.slice(-8))}</code></p></div>
+      <span class="badge ${state === 'working' ? 'info' : state === 'unknown' ? 'warning' : ''}">
+        <i class="dot ${live ? 'pulse' : ''}"></i>${html(state)}</span></div>
+    <div class="task-summary"><span class="small">Latest task</span>
+      <p title="${html(s.taskSummary)}">${html(s.taskSummary || (s.dispatch ? 'Summary unavailable' : 'No task dispatched'))}</p></div>
+    ${s.question ? '<p>' + question + '</p>' : ''}
+    ${dispatch ? '<p class="small">Dispatch · ' + html(dispatch.phase) + (dispatch.resume ? ' · ' + html(dispatch.resume) : '') + '</p>' : ''}
+    ${s.issue ? '<p>' + html(s.issue) + '</p>' : ''}
+    <div class="footer row">
+      <div><div class="row">${icon('clock')}Run time</div><time${live ? ' data-start="' + started + '"' : ''}>${duration}</time></div>
+      <div><div class="row">${icon('pulse')}Last active</div><time title="${html(s.lastActivity)}">${html(lastText)}</time></div>
+    </div>
+    <div class="session-actions row">
+      <button type="button" class="chat-button" data-chat data-key="chat-${html(s.threadId)}" ${c?.token ? '' : 'disabled'}>
+        ${icon('chat')}${s.question?.answerIn === 'antigravity' ? 'View question' : c?.canSteer ? 'Chat & steer' : 'Conversation'}</button>
+      ${c?.canInterrupt ? '<button type="button" data-stop class="danger">Interrupt</button>' : ''}
+    </div></article>`;
+}
+
+function desktopSessions() {
+  const desktop = { sessions: sessionRows(), sidecarReady: snapshot.desktop?.sidecarReady ?? true };
+  const show = tab === 'overview' && !!desktop.sessions.length;
+  el('desktop').hidden = !show;
+  if (!show || !desktop) {
+    if (!desktop?.sessions.length) update('desktop', '');
+    return;
+  }
+  // Group by full path. Different checkouts may share the same folder name.
+  const groups = new Map<string, Session[]>();
+  for (const session of desktop.sessions) {
+    const group = groups.get(session.workspace) ?? [];
+    group.push(session);
+    groups.set(session.workspace, group);
+  }
+  const sections = Array.from(groups, ([path, sessions]) => {
+    const folder = path.split('/').filter(Boolean).at(-1) || path;
+    return `<div class="workspace-group">
+      <div class="workspace-heading row" title="${html(path)}">${icon('folder')}
+        <strong class="truncate">${html(folder)}</strong><span class="small">${sessions.length}</span>
+        <span class="small truncate">${html(path)}</span></div>
+      <div class="card-grid">${sessions.map(s => desktopCard(s, desktop.sidecarReady)).join('')}</div></div>`;
+  });
+  update('desktop', `<div class="section-title row"><h2>Sessions</h2><span>${desktop.sessions.length}</span>
+    <span>${hostConversationId ? 'This bot' : 'All bots'}</span>
+    <span>${!snapshot.desktop ? 'Plugin' : desktop.sidecarReady ? 'Watching' : 'Sidecar offline'}</span></div>${sections.join('')}`);
+  updateTimers();
+}
 
 function render() {
   const swarm = snapshot.swarm;
@@ -423,25 +534,31 @@ function render() {
   ).join('') || '<option value="">No swarms</option>');
   selector.value = swarmId;
   selector.disabled = !choices.length;
+  selector.hidden = el('usage').hidden = !choices.length && !!sessionRows().length;
   selector.title = swarm?.title || 'Select swarm';
   const total = workers.reduce((sum, w) => sum + tokens(w), 0);
   el('count').textContent = number.format(total);
   el('usage').title = `${total.toLocaleString()} tokens`;
   const closed = swarm?.status === 'closed';
-  const live = workers.some(running);
+  const live = workers.some(running) || sessionRows().some(s => s.status === 'working' && (s.source === 'worker' || snapshot.desktop?.sidecarReady));
   const failed = !el('connection').hidden;
   el('live').className = 'badge ' + (failed ? 'error' : live ? 'success' : '');
-  update('live', `<i class="dot ${live && !failed ? 'pulse' : ''}"></i>${failed ? 'Offline' : closed ? 'Closed' : live ? 'Live' : 'Idle'}`);
+  update('live', `<i class="dot ${live && !failed ? 'pulse' : ''}"></i>${failed ? 'Offline' : live ? 'Live' : closed ? 'Closed' : 'Idle'}`);
   for (const button of all('[data-tab]')) {
     if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
   const noWorkers = tab === 'workers' && !selected;
-  el('empty').hidden = !!swarm && !noWorkers;
+  desktopSessions();
+  chat.sync(sessionRows());
+  el('empty').hidden = (!!swarm && !noWorkers) || !el('desktop').hidden;
   for (const pane of all('main > section:not(#empty)')) pane.hidden = !swarm || pane.id !== tab || noWorkers;
   if (!swarm || noWorkers) {
-    el('empty').querySelector('h2')!.textContent = !swarm ? 'No swarm selected' : 'No workers yet';
-    el('empty').querySelector('p')!.textContent = !swarm
+    const overview = tab === 'overview' && !swarm;
+    el('empty').querySelector('h2')!.textContent = overview ? 'No sessions yet' : !swarm ? 'No swarm selected' : 'No workers yet';
+    el('empty').querySelector('p')!.textContent = overview
+      ? `Sessions attached by ${hostConversationId ? 'this bot' : 'any bot'} appear here automatically. You can also start a swarm with /codex-swarm.`
+      : !swarm
       ? 'Start a swarm with /codex-swarm in an Antigravity conversation. This view refreshes automatically.'
       : 'Workers appear here as soon as the coordinator starts them.';
   } else {
@@ -546,7 +663,9 @@ async function refresh() {
   } finally {
     polling = false;
     refreshButton.setAttribute('aria-busy', 'false');
-    if (!document.hidden) timer = window.setTimeout(refresh, queued ? 0 : workers.some(running) ? 1500 : 5000);
+    const active = workers.some(running) || sessionRows().some(s => s.status === 'working' ||
+      (s.dispatch && !['ended', 'aborted'].includes(s.dispatch.phase)));
+    if (!document.hidden) timer = window.setTimeout(refresh, queued ? 0 : active ? 1500 : 2500);
     queued = false;
   }
 }
@@ -611,6 +730,20 @@ el('steer').onsubmit = event => {
   if (message && selected) void perform('ui_steer', { name: selected, message }, `Guidance sent to @${selected}`);
 };
 
+el('desktop').addEventListener('click', event => {
+  const target = event.target as Element;
+  const threadId = target.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  if (!threadId || event.detail > 1) return;
+  // Keep selecting text in the task summary possible without switching apps.
+  const selection = window.getSelection();
+  if (!target.closest('button') && selection && !selection.isCollapsed && selection.containsNode(target, true)) return;
+  const row = sessionRows().find(s => s.threadId === threadId);
+  if (!row) return;
+  if (target.closest('[data-stop]')) { chat.open(row); el<HTMLButtonElement>('chat-interrupt').click(); }
+  else if (target.closest('[data-chat]') || !row.control?.canOpen) chat.open(row);
+  else void openSession(threadId);
+});
+
 document.addEventListener('click', event => {
   const target = (event.target as Element).closest<HTMLElement>('button, [data-node]');
   if (!target) return;
@@ -664,7 +797,15 @@ function applyContext(context?: McpUiHostContext) {
 
 app.ontoolinput = ({ arguments: args }) => {
   ++revision;
-  hostConversationId = typeof args?.hostConversationId === 'string' ? args.hostConversationId : undefined;
+  const nextHost = typeof args?.hostConversationId === 'string' ? args.hostConversationId : undefined;
+  if (nextHost !== hostConversationId) {
+    snapshot = {};
+    workers = [];
+    messages = [];
+    selectWorker('');
+    tab = 'overview';
+  }
+  hostConversationId = nextHost;
   resetSwarm(typeof args?.swarmId === 'string' ? args.swarmId : '');
   if (connected) {
     render();
@@ -677,7 +818,11 @@ app.ontoolresult = result => {
     const block = result.content?.find(item => item.type === 'text');
     showError(block?.text || 'Unable to open this swarm.');
   } else if (result.structuredContent) {
-    accept(result.structuredContent as Snapshot);
+    const data = result.structuredContent as Snapshot;
+    // A swarm-only open or a host that delivers just the tool result also
+    // needs to carry the conversation scope through every subsequent poll.
+    if (data.hostConversationId) hostConversationId = data.hostConversationId;
+    accept(data);
   }
   if (connected) void refresh();
 };

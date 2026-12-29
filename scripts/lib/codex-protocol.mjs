@@ -189,8 +189,15 @@ export class CodexAppServerClient extends EventEmitter {
     });
   }
 
-  threadRead({ threadId }) {
-    return this.request('thread/read', { threadId, includeTurns: true });
+  threadList({ cwd, limit, cursor, searchTerm }) {
+    return this.request('thread/list', {
+      cwd, limit, cursor, searchTerm, archived: false, sortKey: 'updated_at',
+      currentAccountOnly: true, modelProviders: [], useStateDbOnly: true,
+    }, 10000);
+  }
+
+  threadRead({ threadId, includeTurns = true }) {
+    return this.request('thread/read', { threadId, includeTurns });
   }
 
   threadCompact({ threadId }) {

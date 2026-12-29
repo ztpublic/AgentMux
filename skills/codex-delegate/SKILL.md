@@ -14,7 +14,7 @@ Use this streamlined workflow to offload concrete research, debugging, evidence 
 
 1. **Create or reuse a lightweight delegation session** (via `call_mcp_tool` on `ServerName: "codex-swarm_hub"`):
    - Call `swarm_create` with a concise `title`, `goal`, `workspace`, and your `hostConversationId` (or pass `workspace` directly to `worker_spawn` to auto-initialize).
-   - Optionally call `open_board` if spawning multiple parallel workers so the user can monitor live progress.
+   - Optionally call `open_board` with `{ hostConversationId }` if spawning multiple parallel workers so the user can monitor this conversation's progress.
 2. **Spawn 1–N focused Codex workers (`worker_spawn`)**:
    - **Read-only research / audit / bug investigation:** `mode: "readonly"`, `effort: "xhigh"` (or `"max"` for deep root-cause debugging). Ask explicitly for raw facts, exact `file:line` citations, and reproducible command outputs.
    - **Code implementation / refactor:** `mode: "worktree"` inside a Git repo (isolates edits cleanly so you can inspect the diff before merging), or `mode: "shared"` if single-writer in-place edits are explicitly requested.

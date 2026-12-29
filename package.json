@@ -17,7 +17,7 @@
   },
   "scripts": {
     "build:ui": "node ui-src/build.mjs",
-    "test": "node --test test/unit.test.mjs",
+    "test": "node --test test/unit.test.mjs test/session-bridge.test.mjs",
     "test:live": "node --test test/live-integration.test.mjs",
     "validate": "agy plugin validate . --strict --json"
   },
