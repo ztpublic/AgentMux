@@ -10,6 +10,7 @@ type Diff = {
   statText?: string; diffText?: string; untrackedFiles?: string[]; filesChanged?: number; truncated?: boolean;
 };
 type Worker = {
+  threadId?: string; turnId?: string; session?: Pick<Session, 'control' | 'question'>;
   name: string; status: string; role?: string; mode?: string; model?: string; effort?: string;
   currentStep?: string; lastActivity?: string; cwd?: string; error?: string; warning?: string;
   worktree?: { branchName: string; worktreeRoot: string } | null;
@@ -27,9 +28,10 @@ type WorkerEvent = {
   };
 };
 type Snapshot = {
-  hostConversationId?: string;
+  hostConversationId?: string; scopeFromSwarm?: boolean;
   desktop?: { sidecarReady: boolean; sessions: Session[] };
   managedSessions?: Session[];
+  sessionWarning?: string; sessionPage?: number; sessionPages?: number; sessionCount?: number;
   swarms?: Swarm[]; swarm?: Swarm | null; workers?: Worker[]; board?: { messages: Message[] };
   graph?: { edges: Edge[] }; truncated?: boolean;
 };
@@ -66,6 +68,10 @@ let tab = 'overview';
 let view = 'summary';
 let swarmId = '';
 let hostConversationId: string | undefined;
+let scopeFromSwarm = false;
+let entryReceived = false;
+let opening: { swarm: string; host?: string } | undefined;
+let sessionPage = 0;
 let selected = '';
 let snapshot: Snapshot = {};
 let workers: Worker[] = [];
@@ -159,14 +165,24 @@ function actionButton(action: string, label: string, name: string, extra = '') {
 
 function card(w: Worker) {
   const activity = w.error || w.handoff?.summary || w.currentStep || w.status;
+  const session = snapshot.managedSessions?.find(s => s.threadId === w.threadId);
+  const question = session?.question;
+  const chatLabel = question?.answerIn === 'antigravity' ? 'Answer question'
+    : question ? 'Answer submitted' : 'Conversation';
   return `<article class="card">
     <div class="row">${identity(w)}</div>${labels(w)}
     <div class="row activity">${icon('terminal')}<p title="${html(activity)}">${html(activity)}</p></div>
     ${gitInfo(w)}
+    ${session ? `<div class="worker-session" data-thread="${html(session.threadId)}">
+      ${session.taskSummary && session.taskSummary !== activity ? `<p class="truncate" title="${html(session.taskSummary)}">${html(session.taskSummary)}</p>` : ''}
+      <div class="row small">${sessionTiming(session, session.status)}
+        <button type="button" data-action="chat" data-name="${html(w.name)}" data-key="chat-${html(session.threadId)}"
+          class="${question ? 'primary' : ''}" ${session.control?.token ? '' : 'disabled'}>${icon('chat')}${chatLabel}</button>
+      </div></div>` : ''}
     <div class="row footer">
       <span class="row small" title="${tokens(w).toLocaleString()} tokens">${icon('tokens')}${number.format(tokens(w))}</span>
       ${actionButton('inspect', 'Inspect', w.name, 'inspect')}
-      ${actionButton('guide', 'Steer', w.name)}
+      ${question ? '' : actionButton('guide', 'Steer', w.name)}
       ${running(w) ? actionButton('cancel', 'Cancel', w.name, 'danger') : ''}
     </div></article>`;
 }
@@ -426,7 +442,7 @@ function elapsed(ms: number) {
 
 function updateTimers() {
   if (document.hidden || tab !== 'overview') return;
-  for (const timer of all('#desktop [data-start]')) {
+  for (const timer of all('main [data-start]')) {
     timer.textContent = elapsed(Date.now() - Number(timer.dataset.start));
   }
 }
@@ -453,13 +469,7 @@ async function openSession(threadId: string) {
   }
 }
 
-function desktopCard(s: Session, online: boolean) {
-  const c = s.control;
-  const plugin = s.source === 'worker' || c?.owner === 'plugin';
-  const state = online || plugin ? s.status : 'unknown';
-  const route = plugin ? 'Plugin' : c?.owner === 'desktop' ? 'Codex Desktop' : s.allowQueue ? 'Desktop · Queue enabled' : 'Desktop · Read only';
-  const openLabel = c?.canOpen ? 'Open in Codex Desktop' : 'View conversation';
-  const title = s.title || s.threadId;
+function sessionTiming(s: Session, state: string) {
   const started = Date.parse(s.runStartedAt || '');
   const ended = Date.parse(s.runEndedAt || '');
   const live = Number.isFinite(started) && state === 'working' && !s.runEndedAt;
@@ -468,6 +478,17 @@ function desktopCard(s: Session, online: boolean) {
   const lastText = Number.isFinite(last.getTime()) ? last.toLocaleString(undefined, {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
   }) : '—';
+  return `<div><div class="row">${icon('clock')}Run time</div><time${live ? ' data-start="' + started + '"' : ''}>${duration}</time></div>
+      <div><div class="row">${icon('pulse')}Last active</div><time title="${html(s.lastActivity)}">${html(lastText)}</time></div>`;
+}
+
+function desktopCard(s: Session, online: boolean) {
+  const c = s.control;
+  const plugin = s.source === 'worker' || c?.owner === 'plugin';
+  const state = online || plugin ? s.status : 'unknown';
+  const route = plugin ? 'Plugin' : c?.owner === 'desktop' ? 'Codex Desktop' : s.allowQueue ? 'Desktop · Queue enabled' : 'Desktop · Read only';
+  const openLabel = c?.canOpen ? 'Open in Codex Desktop' : 'View conversation';
+  const title = s.title || s.threadId;
   const dispatch = s.dispatch && !['ended', 'aborted'].includes(s.dispatch.phase) ? s.dispatch : undefined;
   const question = s.question?.answerIn === 'desktop' ? 'Answer in Codex Desktop'
     : s.question?.answerIn === 'pending' ? 'Answer submitted' : 'Question received';
@@ -486,8 +507,7 @@ function desktopCard(s: Session, online: boolean) {
     ${dispatch ? '<p class="small">Dispatch · ' + html(dispatch.phase) + (dispatch.resume ? ' · ' + html(dispatch.resume) : '') + '</p>' : ''}
     ${s.issue ? '<p>' + html(s.issue) + '</p>' : ''}
     <div class="footer row">
-      <div><div class="row">${icon('clock')}Run time</div><time${live ? ' data-start="' + started + '"' : ''}>${duration}</time></div>
-      <div><div class="row">${icon('pulse')}Last active</div><time title="${html(s.lastActivity)}">${html(lastText)}</time></div>
+      ${sessionTiming(s, state)}
     </div>
     <div class="session-actions row">
       <button type="button" class="chat-button" data-chat data-key="chat-${html(s.threadId)}" ${c?.token ? '' : 'disabled'}>
@@ -497,10 +517,17 @@ function desktopCard(s: Session, online: boolean) {
 }
 
 function desktopSessions() {
-  const desktop = { sessions: sessionRows(), sidecarReady: snapshot.desktop?.sidecarReady ?? true };
+  // Selected workers keep their original card, including the new chat
+  // action. Only attached and independent sessions need a separate grid.
+  const roster = new Set(workers.map(w => w.threadId));
+  const desktop = { sessions: sessionRows().filter(s => !roster.has(s.threadId)),
+    sidecarReady: snapshot.desktop?.sidecarReady ?? true };
+  const warning = el('session-warning');
+  warning.textContent = snapshot.sessionWarning || '';
+  warning.hidden = !snapshot.sessionWarning || tab !== 'overview';
   const show = tab === 'overview' && !!desktop.sessions.length;
   el('desktop').hidden = !show;
-  if (!show || !desktop) {
+  if (!show) {
     if (!desktop?.sessions.length) update('desktop', '');
     return;
   }
@@ -519,9 +546,14 @@ function desktopSessions() {
         <span class="small truncate">${html(path)}</span></div>
       <div class="card-grid">${sessions.map(s => desktopCard(s, desktop.sidecarReady)).join('')}</div></div>`;
   });
-  update('desktop', `<div class="section-title row"><h2>Sessions</h2><span>${desktop.sessions.length}</span>
+  const pages = snapshot.sessionPages ?? 1;
+  const pager = pages > 1 ? `<div class="row session-pages">
+    <button data-page="${sessionPage - 1}" ${!sessionPage ? 'disabled' : ''}>Previous</button>
+    <span class="small">Page ${sessionPage + 1} of ${pages}</span>
+    <button data-page="${sessionPage + 1}" ${sessionPage + 1 >= pages ? 'disabled' : ''}>Next</button></div>` : '';
+  update('desktop', `<div class="section-title row"><h2>Sessions</h2><span>${snapshot.sessionCount ?? desktop.sessions.length}</span>
     <span>${hostConversationId ? 'This bot' : 'All bots'}</span>
-    <span>${!snapshot.desktop ? 'Plugin' : desktop.sidecarReady ? 'Watching' : 'Sidecar offline'}</span></div>${sections.join('')}`);
+    <span>${!snapshot.desktop ? 'Plugin' : desktop.sidecarReady ? 'Watching' : 'Sidecar offline'}</span></div>${pager}${sections.join('')}`);
   updateTimers();
 }
 
@@ -608,7 +640,16 @@ function resetSwarm(id: string) {
 
 function accept(data: Snapshot) {
   resetSwarm(data.swarm?.swarmId ?? '');
+  // Large snapshots share the original worker fields with the chat panel.
+  for (const w of data.workers ?? []) {
+    if (w.session && w.threadId) {
+      (data.managedSessions ??= []).push({ ...w.session, source: 'worker', name: w.name,
+        threadId: w.threadId, turnId: w.turnId, status: w.status, lastActivity: w.lastActivity,
+        title: '@' + w.name, workspace: w.cwd || data.swarm?.workspace || '' });
+    }
+  }
   snapshot = data;
+  sessionPage = data.sessionPage ?? 0;
   workers = data.workers ?? [];
   messages = data.board?.messages ?? [];
   if (!workers.some(w => w.name === selected)) selectWorker(workers[0]?.name ?? '');
@@ -639,7 +680,7 @@ let queued = false;
 let timer: number;
 async function refresh() {
   clearTimeout(timer);
-  if (!connected || document.hidden) return;
+  if (!connected || document.hidden || (!entryReceived && app.getHostContext()?.toolInfo)) return;
   if (polling) {
     queued = true;
     return;
@@ -648,8 +689,14 @@ async function refresh() {
   refreshButton.setAttribute('aria-busy', 'true');
   const generation = revision;
   try {
-    const data = await call<Snapshot>('ui_snapshot', { swarmId: swarmId || undefined, hostConversationId });
+    const data = await call<Snapshot>('ui_snapshot', {
+      swarmId: swarmId || undefined, hostConversationId, scopeFromSwarm, sessionPage,
+    });
     if (generation !== revision) return;
+    if (scopeFromSwarm && data.hostConversationId) {
+      hostConversationId = data.hostConversationId;
+      scopeFromSwarm = false;
+    }
     accept(data);
     if (!document.hidden && tab === 'workers' && selected) {
       const name = selected;
@@ -732,6 +779,14 @@ el('steer').onsubmit = event => {
 
 el('desktop').addEventListener('click', event => {
   const target = event.target as Element;
+  const page = target.closest<HTMLButtonElement>('[data-page]')?.dataset.page;
+  if (page !== undefined) {
+    ++revision;
+    sessionPage = Number(page);
+    main.scrollTop = 0;
+    void refresh();
+    return;
+  }
   const threadId = target.closest<HTMLElement>('[data-thread]')?.dataset.thread;
   if (!threadId || event.detail > 1) return;
   // Keep selecting text in the task summary possible without switching apps.
@@ -753,6 +808,11 @@ document.addEventListener('click', event => {
     view = subview;
     firstDetail = true;
     inspector();
+  }
+  if (action === 'chat') {
+    const threadId = target.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+    const session = snapshot.managedSessions?.find(s => s.threadId === threadId);
+    if (session) chat.open(session);
   }
   if (action === 'inspect' || action === 'guide') {
     selectWorker(name);
@@ -797,8 +857,13 @@ function applyContext(context?: McpUiHostContext) {
 
 app.ontoolinput = ({ arguments: args }) => {
   ++revision;
+  entryReceived = true;
+  sessionPage = 0;
   const nextHost = typeof args?.hostConversationId === 'string' ? args.hostConversationId : undefined;
-  if (nextHost !== hostConversationId) {
+  const nextSwarm = typeof args?.swarmId === 'string' ? args.swarmId : '';
+  opening = { swarm: nextSwarm, host: nextHost };
+  scopeFromSwarm = !!nextSwarm && nextHost === undefined;
+  if (scopeFromSwarm || nextHost !== hostConversationId) {
     snapshot = {};
     workers = [];
     messages = [];
@@ -806,24 +871,29 @@ app.ontoolinput = ({ arguments: args }) => {
     tab = 'overview';
   }
   hostConversationId = nextHost;
-  resetSwarm(typeof args?.swarmId === 'string' ? args.swarmId : '');
+  resetSwarm(nextSwarm);
   if (connected) {
     render();
     void refresh();
   }
 };
 app.ontoolresult = result => {
-  ++revision;
   if (result.isError) {
     const block = result.content?.find(item => item.type === 'text');
     showError(block?.text || 'Unable to open this swarm.');
-  } else if (result.structuredContent) {
-    const data = result.structuredContent as Snapshot;
-    // A swarm-only open or a host that delivers just the tool result also
-    // needs to carry the conversation scope through every subsequent poll.
-    if (data.hostConversationId) hostConversationId = data.hostConversationId;
-    accept(data);
+    return;
   }
+  if (!result.structuredContent) return;
+  const data = result.structuredContent as Snapshot;
+  // Discard late results from an earlier tool call in the same pane.
+  if ((opening?.swarm && data.swarm?.swarmId !== opening.swarm) ||
+      (opening?.host && data.hostConversationId !== opening.host)) return;
+  opening = undefined;
+  entryReceived = true;
+  ++revision;
+  hostConversationId = data.hostConversationId;
+  scopeFromSwarm = !!data.scopeFromSwarm;
+  accept(data);
   if (connected) void refresh();
 };
 app.onhostcontextchanged = context => applyContext(context);

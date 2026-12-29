@@ -60,8 +60,14 @@ export class SessionBridge {
   }
 
   read() {
-    try { return JSON.parse(fs.readFileSync(this.file, 'utf8')); }
-    catch (error) {
+    try {
+      const state = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      if (!state?.watches || typeof state.watches !== 'object' || Array.isArray(state.watches) ||
+          !Array.isArray(state.pending) || !Array.isArray(state.deliveries)) {
+        throw new Error('Invalid session bridge state');
+      }
+      return state;
+    } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       return { watches: {}, pending: [], deliveries: [] };
     }

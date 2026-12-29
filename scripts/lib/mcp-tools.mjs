@@ -107,7 +107,7 @@ export const TOOLS = [
   }, ['workspace']),
   tool('open_board', 'uiSnapshot', 'Open the live Codex Swarm dashboard. Pass your root hostConversationId for this bot. Omit both IDs for the global dashboard.',
     { swarmId, hostConversationId }, [], dashboard),
-  tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId }, [], appOnly),
+  tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count }, [], appOnly),
   tool('ui_open_session', 'uiOpenSession', 'Open the clicked attached session in Codex Desktop.',
     session, ['threadId'], appOnly),
   tool('ui_session', 'uiSession', 'Use a control on a selected session card.',
@@ -148,6 +148,24 @@ function clip(text, max) {
 function compact(data) {
   const fits = value => Buffer.byteLength(JSON.stringify(value)) < 460_000;
   if (fits(data)) return data;
+  // The original roster already carries each worker's identity, path and
+  // status. On large boards send just its new controls and pending question.
+  if (data.swarm && data.workers?.length && data.managedSessions?.length) {
+    const roster = new Map();
+    const managedSessions = [];
+    for (const session of data.managedSessions) {
+      if (session.swarmId === data.swarm.swarmId) roster.set(session.threadId, session);
+      else managedSessions.push(session);
+    }
+    if (roster.size) {
+      const workers = data.workers.map(worker => {
+        const session = roster.get(worker.threadId);
+        return session ? { ...worker, session: { control: session.control, question: session.question } } : worker;
+      });
+      data = { ...data, workers, managedSessions, truncated: true };
+      if (fits(data)) return data;
+    }
+  }
   for (const [chars, items] of [[64000, 200], [8000, 100], [1000, 50], [256, 20]]) {
     const json = JSON.stringify(data, (key, value) => {
       if (typeof value === 'string') {
@@ -233,7 +251,12 @@ export async function callTool(daemonClient, name, args = {}) {
     if (route.method === 'codexReview') options = { timeoutMs: ((args.timeoutSeconds || 240) + 30) * 1000 };
     // Task excerpts are for the app-only refresh, never the model-facing tool result.
     const raw = await daemonClient.call(route.method, name === 'open_board' ? { ...args, opening: true } : args, options);
-    const data = compact(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { result: raw });
+    let data = compact(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { result: raw });
+    if (data.error && data.truncated && route.method === 'uiSnapshot' && raw.swarm) {
+      // Session extras must never make a previously valid swarm unreadable.
+      const { desktop, managedSessions, ...base } = raw;
+      data = compact({ ...base, truncated: true, sessionWarning: 'Session controls hidden on this large board. Swarm controls are still available.' });
+    }
     if (data.error) return result(String(data.error), data, true);
     // Text-only clients also need a complete, parseable list, including the last UUID.
     if (['sessionList', 'sessionStatus', 'sessionHistory'].includes(route.method)) return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };

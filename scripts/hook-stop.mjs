@@ -9,8 +9,9 @@ async function stop(payload) {
   if (!conversation) return;
   const store = new StateStore(resolveDataDir([]));
   const active = await store.getConversationActive(conversation);
-  if (!active) return;
-  const ids = new Set([active.swarmId]);
+  // Background swarms have no foreground pointer. If the Sidecar goes
+  // offline they still need the original wait-for-workers fallback.
+  const ids = new Set(active ? [active.swarmId] : []);
   for (const swarm of store.listSwarms({ hostConversationId: conversation, status: 'active' })) {
     ids.add(swarm.swarmId);
   }

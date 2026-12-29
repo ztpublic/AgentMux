@@ -224,13 +224,13 @@ export class SwarmController {
   }
 
   #syncConversation(swarm, creating = false) {
-    if (swarm.sessionGroup) return;
+    if (swarm.background || swarm.sessionGroup) return;
     const { swarmId, title, hostConversationId } = swarm;
     if (!hostConversationId) return;
-    const previous = this.store.getConversationActive(hostConversationId);
+    const previous = this.store.foregroundActive(hostConversationId);
     if (swarm.status === 'closed') {
       if (previous?.swarmId !== swarmId) return;
-      const remaining = this.store.listSwarms({ hostConversationId, status: 'active' }).find(s => !s.sessionGroup);
+      const remaining = this.store.foregroundSwarm(hostConversationId);
       if (remaining) return this.#syncConversation(remaining, true);
       this.store.clearConversationActive(hostConversationId, swarmId);
       return;
@@ -332,7 +332,7 @@ export class SwarmController {
 
   #selectSwarm({ swarmId, hostConversationId, workspace, brief }) {
     if (swarmId) return this.#swarm(swarmId, true);
-    const active = hostConversationId && this.store.getConversationActive(hostConversationId);
+    const active = hostConversationId && this.store.foregroundActive(hostConversationId);
     if (active) {
       const swarm = this.store.getSwarm(active.swarmId);
       if (swarm && swarm.status !== 'closed' && (!workspace || path.resolve(workspace) === swarm.workspace)) return swarm;
@@ -622,8 +622,7 @@ export class SwarmController {
     const input = inputText(message);
     const w = this.#worker(swarmId, name);
     const run = this.runs.get(keyOf(w));
-    if (isAnswer(input) || (!interruptFirst && (w.asyncQuestion ||
-        (run && this.bridge.questions.blocking(w.threadId))))) {
+    if (isAnswer(input) || (this.#awaitingAnswer(w) && !(run && interruptFirst))) {
       throw new Error('Answer the outstanding question via session_answer first.');
     }
     if (run && interruptFirst) {
@@ -768,7 +767,14 @@ export class SwarmController {
     this.#save(w);
   }
 
+  #awaitingAnswer(w) {
+    return !!w.asyncQuestion || (!!w.threadId && this.bridge.questions.blocking(w.threadId));
+  }
+
   #wake(w) {
+    // Keep the unread sequence numbers. After an answer, board_read consumes
+    // them or #finish wakes the worker once with the remaining messages.
+    if (this.#awaitingAnswer(w)) return;
     const pending = new Set(w.queuedMentions);
     const { messages } = this.store.readBoardMessages(w.swarmId, { sinceSeq: w.lastReadSeq, limit: Infinity });
     const unread = messages.filter(m => pending.has(m.seq));
@@ -793,7 +799,7 @@ export class SwarmController {
       w.queuedMentions.push(message.seq);
       this.#save(w);
       if (!busy(w) && !this.worktreeOperations.has(w.cwd)) this.#wake(w);
-      else if (steer && w.status === 'working') {
+      else if (steer && w.status === 'working' && !this.#awaitingAnswer(w)) {
         const run = this.runs.get(keyOf(w));
         if (!run || run.ending || run.cancelled) continue;
         this.client.turnSteer({
@@ -959,29 +965,42 @@ export class SwarmController {
     };
   }
 
-  async uiSnapshot({ swarmId, hostConversationId, opening = false } = {}) {
-    // A conversation can open a board with only its swarm ID. In contrast,
-    // selecting a swarm while polling the global pane must keep it global.
+  async uiSnapshot({ swarmId, hostConversationId, opening = false, scopeFromSwarm = false, sessionPage = 0 } = {}) {
+    // A swarm-only conversation entry must be scoped on the very first
+    // request. Selecting the same swarm from the global pane stays global.
     const selected = swarmId ? this.#swarm(swarmId) : null;
-    if (opening) hostConversationId ??= selected?.hostConversationId ?? undefined;
+    if (scopeFromSwarm && !selected) throw new Error('A swarm is required to resolve the conversation.');
+    const named = selected && (opening || scopeFromSwarm);
+    if (named) hostConversationId ??= selected.hostConversationId ?? undefined;
     if (hostConversationId !== undefined && !hostConversationId.trim()) throw new Error('Invalid conversation ID');
     if (hostConversationId && selected && selected.hostConversationId !== hostConversationId) {
       throw new Error('Swarm does not belong to this conversation');
     }
-    const swarms = this.store.listSwarms({ hostConversationId }).filter(s => !s.sessionGroup);
-    const active = hostConversationId && this.store.getConversationActive(hostConversationId);
+    const unbound = !!named && !hostConversationId;
+    const all = unbound ? [selected] : this.store.listSwarms({ hostConversationId });
+    const swarms = all.filter(s => !s.sessionGroup);
+    const active = hostConversationId && this.store.foregroundActive(hostConversationId);
     swarmId ??= active?.swarmId ?? swarms.find(s => s.status !== 'closed')?.swarmId ?? swarms[0]?.swarmId;
     const swarm = selected ?? (swarmId ? this.#swarm(swarmId) : null);
     const workers = swarm ? this.#roster(swarmId) : [];
     const board = swarm ? this.store.readBoardMessages(swarmId, { limit: Infinity }) : { messages: [], headSeq: 0 };
     const graph = buildMentionGraph(board.messages, workers);
     board.messages = board.messages.slice(-200);
-    await this.bridge.runner.reconcile(hostConversationId, undefined, true);
-    const desktop = this.bridge.dashboard(hostConversationId, !opening);
-    const sessions = this.sessions.collect(hostConversationId, desktop?.sessions, !opening);
-    if (desktop) desktop.sessions = sessions.filter(s => s.source === 'desktop');
-    return { swarms, swarm, workers, board, graph, hostConversationId, desktop,
-      managedSessions: sessions.filter(s => s.source === 'worker'), health: this.health() };
+    const base = { swarms, swarm, workers, board, graph, hostConversationId, health: this.health(),
+      ...(unbound && { scopeFromSwarm: true }) };
+    try {
+      let desktop;
+      if (!unbound) {
+        await this.bridge.runner.reconcile(hostConversationId, undefined, true);
+        desktop = this.bridge.dashboard(hostConversationId, !opening);
+      }
+      const groups = all.filter(s => s.sessionGroup && s.swarmId !== swarmId);
+      return { ...base, ...this.sessions.dashboard(hostConversationId, swarm, groups, desktop, !opening, sessionPage) };
+    } catch {
+      // Never reset or overwrite a broken watch file. The original swarm,
+      // board, logs and controls remain usable until a later poll recovers.
+      return { ...base, managedSessions: [], sessionWarning: 'Session controls unavailable. Check the session bridge. Swarm controls are still available.' };
+    }
   }
 
   uiOpenSession(params) { return this.bridge.openSession(params); }

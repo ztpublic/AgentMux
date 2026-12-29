@@ -1007,3 +1007,202 @@ test('an auto-resumed attachment retains only its own completed turn for a late 
   assert.equal(card().dispatch.phase, 'ended');
   assert.equal(bridge.dashboard().sessions[0].taskSummary, args.message);
 });
+
+async function compatibilityFixture(t) {
+  const f = setup(t);
+  f.env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  f.env.MOCK_TRACE = path.join(f.root, 'trace');
+  await f.bridge.tick();
+  const { tool, raw } = f.start();
+  const host = { hostConversationId: f.ids.hostConversationId };
+  const create = (title, extra = {}) => tool('swarm_create', { ...host, title, goal: title, workspace: f.workspace, ...extra });
+  const spawn = (swarmId, name, brief = 'hold') => tool('worker_spawn', { swarmId, name, brief });
+  const hook = name => execFileSync(process.execPath, [script('hook-' + name + '.mjs')], {
+    env: { ...f.env, CODEX_SWARM_DATA_DIR: f.dataDir }, encoding: 'utf8',
+    input: JSON.stringify({ rootConversationId: host.hostConversationId, toolCall: { name: 'invoke_subagent', args: { TypeName: 'research' } } }),
+  });
+  return { ...f, tool, raw, host, create, spawn, hook };
+}
+
+test('foreground selection and hooks survive explicit background swarms, including old background pointers', async t => {
+  const { tool, host, create, spawn, hook, store, workspace, dataDir } = await compatibilityFixture(t);
+  const fg = await create('primary');
+  await spawn(fg.swarmId, 'one');
+  const bg = await create('background', { background: true });
+  await spawn(bg.swarmId, 'two');
+  assert.equal(store.getConversationActive(host.hostConversationId).swarmId, fg.swarmId);
+  for (const legacy of [false, true]) {
+    if (legacy) store.setConversationActive(host.hostConversationId, bg);
+    assert.equal(JSON.parse(hook('pre-tool')).decision, 'deny');
+    assert.match(hook('stop'), /@?one/);
+    assert.doesNotMatch(hook('stop'), /@two/);
+    assert.equal((await tool('open_board', host)).swarm.swarmId, fg.swarmId);
+    const implicit = await tool('worker_spawn', { ...host, workspace, name: 'implicit-' + Number(legacy), brief: 'hold' });
+    assert.equal(implicit.swarmId, fg.swarmId);
+  }
+  fs.unlinkSync(path.join(dataDir, 'sidecar.heartbeat'));
+  assert.match(hook('stop'), /two/);
+});
+
+test('a background-only conversation cannot implicitly capture a foreground worker', async t => {
+  const { tool, host, create, spawn, hook, workspace, dataDir } = await compatibilityFixture(t);
+  const bg = await create('background', { background: true });
+  await spawn(bg.swarmId, 'background');
+  assert.equal(hook('pre-tool'), '');
+  assert.equal(hook('stop'), '');
+  fs.unlinkSync(path.join(dataDir, 'sidecar.heartbeat'));
+  assert.match(hook('stop'), /background/);
+  const fg = await tool('worker_spawn', { ...host, workspace, name: 'regular', brief: 'hold' });
+  assert.notEqual(fg.swarmId, bg.swarmId);
+  assert.equal(JSON.parse(hook('pre-tool')).decision, 'deny');
+});
+
+for (const brief of ['async-ended', 'async-active', 'test-question']) {
+  test('board mentions wait for the original question and reach the worker once · ' + brief, async t => {
+    const { tool, host, create, spawn, store, env } = await compatibilityFixture(t);
+    const { swarmId } = await create('ask', { background: true });
+    const w = await spawn(swarmId, 'ask', brief);
+    const session = { ...host, threadId: w.threadId };
+    const state = () => tool('session_read', session);
+    let question;
+    for (let i = 0; i < 80 && !question; i++) {
+      await sleep(20);
+      question = (await state()).question;
+    }
+    assert.ok(question);
+    const args = { ...session, turnId: w.turnId, questionId: question.questionId };
+    const { seq } = await tool('board_post', { swarmId, text: '@ask after the question', steer: true });
+    await sleep(80);
+    assert.equal((await state()).turnId, w.turnId);
+    assert.equal((await tool('session_question', args)).answerIn, 'antigravity');
+    assert.deepEqual(store.getWorker(swarmId, w.name).queuedMentions, [seq]);
+    await tool('session_answer', { ...args, answers: ['Blue'] });
+    for (let i = 0; i < 80; i++) {
+      const current = store.getWorker(swarmId, w.name);
+      if (current.status === 'waiting' && current.lastReadSeq >= seq && !current.asyncQuestion &&
+          (brief !== 'test-question' || current.turnId !== w.turnId)) break;
+      await sleep(25);
+    }
+    const final = store.getWorker(swarmId, w.name);
+    assert.ok(final.lastReadSeq >= seq);
+    assert.deepEqual(final.queuedMentions, []);
+    assert.ok(!final.asyncQuestion);
+    const trace = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.ok(!trace.some(x => x.method === 'turn/steer' && x.params.input[0].text.includes('after the question')));
+    if (brief === 'test-question') {
+      assert.equal(trace.filter(x => x.method === 'turn/start' && x.params.input[0].text.includes('after the question')).length, 1);
+    } else {
+      assert.equal(trace.filter(x => x.tool === 'board_read' && x.result.messages.some(m => m.seq === seq)).length, 1);
+    }
+  });
+}
+
+test('swarm-only initial polling is scoped even before a result, global selection stays global', async t => {
+  const { host, tool, raw, create, bridge, ids, store, workspace } = await compatibilityFixture(t);
+  const { swarmId } = await create('selected');
+  const otherHost = randomUUID();
+  const other = await create('other', { hostConversationId: otherHost });
+  bridge.attach(ids);
+  for (const hostConversationId of [host.hostConversationId, otherHost]) {
+    const group = store.createSwarm({ swarmId: randomUUID(), workspace, hostConversationId, background: true, sessionGroup: true });
+    store.saveWorker(group.swarmId, { name: 'standalone', cwd: workspace, threadId: randomUUID(), status: 'waiting' });
+  }
+  const first = await tool('ui_snapshot', { swarmId, scopeFromSwarm: true });
+  assert.equal(first.hostConversationId, host.hostConversationId);
+  assert.equal(first.managedSessions.length, 1);
+  assert.ok(!JSON.stringify(first).includes(other.swarmId));
+  const second = await tool('ui_snapshot', { swarmId: other.swarmId, scopeFromSwarm: true });
+  assert.ok(!second.desktop);
+  assert.equal(second.managedSessions.length, 1);
+  const global = await tool('ui_snapshot', { swarmId });
+  assert.equal(global.managedSessions.length, 2);
+  assert.equal(global.swarms.length, 2);
+  const unbound = await tool('swarm_create', { workspace, title: 'no owner', goal: 'test' });
+  for (const snap of [await tool('open_board', { swarmId: unbound.swarmId }),
+    await tool('ui_snapshot', { swarmId: unbound.swarmId, scopeFromSwarm: true })]) {
+    assert.equal(snap.scopeFromSwarm, true);
+    assert.deepEqual(snap.swarms.map(s => s.swarmId), [unbound.swarmId]);
+    assert.ok(!snap.desktop && !snap.managedSessions.length);
+  }
+  assert.ok((await raw('ui_snapshot', { scopeFromSwarm: true })).isError);
+});
+
+test('global dashboard only expands the selected roster and pages independent sessions', async t => {
+  const { tool, host, create, spawn, store, workspace } = await compatibilityFixture(t);
+  const { swarmId } = await create('selected');
+  const current = await spawn(swarmId, 'selected');
+  const names = new Set();
+  for (let n = 0; n < 41; n++) {
+    const standalone = n >= 39;
+    const group = store.createSwarm({ ...host, workspace, title: 'group ' + n, swarmId: randomUUID(),
+      background: standalone, sessionGroup: standalone });
+    const workers = {};
+    for (let i = 0; i < 24; i++) {
+      const name = 'worker-' + i;
+      workers[name] = { name, swarmId: group.swarmId, cwd: workspace, threadId: randomUUID(), turnId: randomUUID(),
+        status: 'waiting', lastBrief: 'Previous task '.repeat(9), lastActivity: new Date().toISOString() };
+      if (standalone) names.add(workers[name].threadId);
+    }
+    fs.writeFileSync(store.swarmPath(group.swarmId, 'workers.json'), JSON.stringify(workers));
+  }
+  for (const route of [{}, host]) {
+    const found = [];
+    for (let page = 0; page < 2; page++) {
+      const snap = await tool('ui_snapshot', { ...route, swarmId, sessionPage: page });
+      assert.equal(snap.sessionPages, 2);
+      assert.equal(snap.workers.length, 1);
+      assert.equal(snap.managedSessions.filter(w => w.threadId === current.threadId).length, 1);
+      assert.ok(!snap.truncated);
+      assert.ok(Buffer.byteLength(JSON.stringify(snap)) < 100000);
+      found.push(...snap.managedSessions.filter(w => w.threadId !== current.threadId).map(w => w.threadId));
+    }
+    assert.equal(found.length, names.size);
+    assert.deepEqual(new Set(found), names);
+  }
+});
+
+test('unreadable bridge data degrades the session panel only, preserves state and recovers on the next poll', async t => {
+  const { host, tool, create, spawn, bridge, ids } = await compatibilityFixture(t);
+  const { swarmId } = await create('original');
+  await spawn(swarmId, 'visible');
+  await tool('board_post', { swarmId, text: 'Still visible' });
+  bridge.attach(ids);
+  const original = fs.readFileSync(bridge.file);
+  for (const corrupt of ['{invalid', '{}', '{"watches":{},"pending":null,"deliveries":[]}']) {
+    fs.writeFileSync(bridge.file, corrupt);
+    for (const op of ['open_board', 'ui_snapshot']) {
+      const s = await tool(op, { ...host, swarmId });
+      assert.ok(s.sessionWarning);
+      assert.equal(s.workers[0].name, 'visible');
+      assert.equal(s.board.messages.at(-1).text, 'Still visible');
+      assert.ok(!s.desktop);
+    }
+    assert.equal(fs.readFileSync(bridge.file, 'utf8'), corrupt);
+  }
+  fs.writeFileSync(bridge.file, original);
+  const recovered = await tool('ui_snapshot', { ...host, swarmId });
+  assert.ok(!recovered.sessionWarning);
+  assert.equal(recovered.desktop.sessions[0].threadId, ids.threadId);
+});
+
+test('a large selected roster keeps its chat controls without duplicating full session data', async t => {
+  const { store, create, tool, workspace } = await compatibilityFixture(t);
+  const { swarmId } = await create('Large roster');
+  const now = new Date().toISOString();
+  const roster = {};
+  for (let i = 0; i < 800; i++) {
+    const name = 'worker-' + i;
+    roster[name] = { swarmId, name, role: 'worker', threadId: randomUUID(), turnId: randomUUID(),
+      status: 'waiting', mode: 'readonly', cwd: workspace, lastActivity: now, startedAt: now, completedAt: now,
+      lastBrief: 'Verify that the project still works with a large number of workers.' };
+  }
+  fs.writeFileSync(store.swarmPath(swarmId, 'workers.json'), JSON.stringify(roster));
+  const snap = await tool('ui_snapshot', { swarmId });
+  assert.equal(snap.workers.length, 800);
+  assert.ok(snap.workers.every(w => w.session?.control?.token));
+  assert.equal(snap.managedSessions.length, 0);
+  assert.ok(Buffer.byteLength(JSON.stringify(snap)) < 460000);
+  const selected = snap.workers.at(-1);
+  const chat = await tool('ui_session', { threadId: selected.threadId, token: selected.session.control.token, action: 'history' });
+  assert.ok(chat.messages.length);
+});

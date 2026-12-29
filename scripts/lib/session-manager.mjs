@@ -22,8 +22,8 @@ export class SessionManager {
     this.bridge.questions.manager = this;
   }
 
-  *workers(hostConversationId) {
-    for (const swarm of this.c.store.listSwarms({ hostConversationId })) {
+  *workers(hostConversationId, swarms = this.c.store.listSwarms({ hostConversationId })) {
+    for (const swarm of swarms) {
       if (swarm.status === 'closed') continue;
       for (const worker of Object.values(this.c.store.getWorkers(swarm.swarmId))) {
         if (!worker.threadId || worker.killed || worker.worktreeRemoved) continue;
@@ -90,17 +90,36 @@ export class SessionManager {
     return item;
   }
 
-  collect(hostConversationId, desktop, app = false) {
+  collect(hostConversationId, desktop, app = false, swarms) {
     const options = { scope: hostConversationId, app };
-    const watches = this.bridge.read().watches;
+    const watches = desktop?.length ? this.bridge.read().watches : {};
     const sessions = [];
     for (const s of desktop || []) {
       const watch = watches[s.threadId];
       if (!watch || (hostConversationId !== undefined && watch.hostConversationId !== hostConversationId)) continue;
       sessions.push(this.describe({ watch, threadId: s.threadId, hostConversationId: watch.hostConversationId }, s, options));
     }
-    for (const entry of this.workers(hostConversationId)) sessions.push(this.describe(entry, null, options));
+    for (const entry of this.workers(hostConversationId, swarms)) sessions.push(this.describe(entry, null, options));
     return sessions.sort((a, b) => (Date.parse(b.lastActivity) || 0) - (Date.parse(a.lastActivity) || 0));
+  }
+
+  // Keep the selected roster available on every page. Other regular swarms
+  // already have a selector and can contain years of worker history.
+  dashboard(hostConversationId, swarm, groups, desktop, app, page) {
+    const visible = swarm ? [swarm, ...groups] : groups;
+    const rows = this.collect(hostConversationId, desktop?.sessions, app, visible);
+    const roster = [], independent = [];
+    for (const row of rows) {
+      if (swarm && row.swarmId === swarm.swarmId) roster.push(row);
+      else independent.push(row);
+    }
+    const limit = 40;
+    const sessionPages = Math.max(1, Math.ceil(independent.length / limit));
+    const sessionPage = Math.min(page, sessionPages - 1);
+    const slice = independent.slice(sessionPage * limit, (sessionPage + 1) * limit);
+    if (desktop) desktop.sessions = slice.filter(s => s.source === 'desktop');
+    return { desktop, managedSessions: [...roster, ...slice.filter(s => s.source === 'worker')],
+      sessionPage, sessionPages, sessionCount: independent.length };
   }
 
   status({ hostConversationId }) {

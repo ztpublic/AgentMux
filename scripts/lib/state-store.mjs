@@ -281,6 +281,22 @@ export class StateStore {
     });
   }
 
+  // Previously a background swarm could replace the foreground selection.
+  // Recover old bindings from the index without rewriting state in a hook.
+  foregroundSwarm(hostConversationId) {
+    for (const row of this.listSwarms({ hostConversationId, status: 'active' })) {
+      if (row.sessionGroup) continue;
+      const swarm = this.getSwarm(row.swarmId);
+      if (swarm && !swarm.background) return swarm;
+    }
+  }
+
+  foregroundActive(conversationId) {
+    const active = this.getConversationActive(conversationId);
+    if (!active || !this.getSwarm(active.swarmId)?.background) return active;
+    return this.foregroundSwarm(conversationId);
+  }
+
   getConversationActive(conversationId) {
     const records = readJson(this.conversations, {});
     return Object.hasOwn(records, conversationId) ? records[conversationId] : null;
