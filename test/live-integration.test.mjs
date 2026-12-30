@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { SessionBridge } from '../scripts/lib/session-bridge.mjs';
+import { StateStore } from '../scripts/lib/state-store.mjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
 import {
   checkClosed, checkDashboard, checkDiscovery, conversation, fixture, model, startMcp, waitForWorker,
 } from './support.mjs';
@@ -36,7 +40,7 @@ test('live CLI via MCP and detached daemon, from discovery to cleanup', async t 
     const active = JSON.parse(fs.readFileSync(path.join(dataDir, 'active-conversations.json'), 'utf8'));
     assert.equal(active[conversation].swarmId, swarmId);
     assert.equal((await tool('open_board', { swarmId })).health.codex, null);
-    t.diagnostic('MCP discovery, 18 tools, dashboard HTML, policy rejection and swarm creation passed');
+    t.diagnostic('MCP discovery, dashboard HTML, policy rejection and swarm creation passed');
 
     const reader = await tool('worker_spawn', {
       swarmId, name: 'math', mode: 'readonly', effort: 'xhigh',
@@ -132,3 +136,162 @@ test('live CLI via MCP and detached daemon, from discovery to cleanup', async t 
     }
   }
 });
+
+test('live session keeps its thread and can read the board only while a member', async t => {
+  const { setTimeout: sleep } = await import('node:timers/promises');
+  const temp = fixture();
+  const { env, workspace, dataDir } = temp;
+  const host = { hostConversationId: randomUUID() };
+  const store = new StateStore(dataDir);
+  const bridge = new SessionBridge(store);
+  const notices = [];
+  const tick = () => bridge.tick(async event => notices.push(event));
+  let mcp;
+  try {
+    const auth = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
+    if (fs.existsSync(auth)) fs.symlinkSync(auth, path.join(env.CODEX_HOME, 'auth.json'));
+    temp.initRepo();
+    // Register a project only inside the disposable Codex home.
+    const projectId = execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import { CodexAppServerClient } from '${new URL('../scripts/lib/codex-protocol.mjs', import.meta.url)}';
+      const client = new CodexAppServerClient();
+      try {
+        await client.start();
+        const { project } = await client.request('project/create', {
+          name: 'Session fixture', roots: [{ path: process.cwd() }], idempotencyKey: crypto.randomUUID(),
+        });
+        console.log(project.id);
+      } finally { client.close(); }
+    `], { cwd: workspace, env, encoding: 'utf8' }).trim();
+    await tick();
+    mcp = startMcp(temp);
+    const { tool } = mcp;
+    const first = await tool('session_create', { ...host, workspace, title: 'Board membership test',
+      message: 'Reply only READY. Use no tools.' });
+    assert.equal(first.mode, 'worktree');
+    assert.equal(first.sandbox, 'danger-full-access');
+    assert.equal(first.projectId, projectId);
+    assert.equal(first.projectWorkspace, workspace);
+    assert.notEqual(first.workspace, workspace);
+    const session = { ...host, threadId: first.threadId };
+    async function result(turnId) {
+      const deadline = Date.now() + 180000;
+      while (Date.now() < deadline) {
+        await tick();
+        const current = await tool('session_result', { ...session, turnId });
+        if (current.status === 'waiting') return current.finalMessage;
+        assert.ok(['starting', 'working'].includes(current.status), JSON.stringify(current));
+        await sleep(500);
+      }
+      assert.fail('Turn timed out');
+    }
+    assert.match(await result(first.turnId), /READY/);
+    assert.deepEqual(store.listSwarms(), []);
+    assert.equal((await tool('session_list', { ...host, workspace })).sessions[0].threadId, first.threadId);
+    const { swarmId } = await tool('swarm_create', { ...host, workspace, title: 'Membership', goal: 'Read nonce', background: true });
+    const nonce = randomUUID();
+    await tool('board_post', { swarmId, text: 'Board nonce is ' + nonce });
+    const join = await tool('swarm_add_session', { ...session, swarmId, name: 'reader' });
+    assert.equal(join.board, 'native');
+    assert.equal(join.turnId, first.turnId);
+    assert.equal(join.sandbox, first.sandbox);
+    assert.equal(join.projectId, projectId);
+    assert.equal(join.projectWorkspace, workspace);
+    const next = await tool('session_send', { ...session, expectedTurnId: first.turnId,
+      message: 'Use board_read to find the nonce. Call worker_report with the nonce as summary and finish. No other tools or commands.' });
+    assert.equal(next.threadId, first.threadId);
+    await result(next.turnId);
+    const detail = await tool('ui_worker_detail', { swarmId, name: 'reader', tailLines: 250 });
+    assert.ok(detail.handoff?.summary.includes(nonce));
+    assert.ok(detail.events.some(e => e.method === 'item/completed' && e.params.item.tool === 'board_read' && e.params.item.success));
+    const removed = await tool('swarm_remove_session', { ...session, swarmId });
+    assert.equal(removed.board, 'none');
+    assert.equal(removed.sandbox, first.sandbox);
+    assert.equal(removed.projectId, projectId);
+    assert.equal(removed.projectWorkspace, workspace);
+    const head = (await tool('board_read', { swarmId })).headSeq;
+    const last = await tool('session_send', { ...session, expectedTurnId: next.turnId,
+      message: 'Reply only INDEPENDENT. Use no tools.' });
+    assert.equal(last.threadId, first.threadId);
+    assert.match(await result(last.turnId), /INDEPENDENT/);
+    assert.equal((await tool('board_read', { swarmId })).headSeq, head);
+    const [record] = store.listSessions();
+    const attempts = store.readWorkerEvents(null, record.sessionId, 250).filter(e =>
+      e.params?.turnId === last.turnId && e.params.item?.type === 'dynamicToolCall');
+    assert.deepEqual(attempts, []);
+    await tick();
+    assert.equal(notices.filter(e => e.standalone).length, 2);
+    assert.equal(notices.filter(e => e.swarmId === swarmId).length, 1);
+    const page = await tool('session_list', { workspace, source: 'app-server' });
+    // CLI installations can use a non-Desktop originator. Only the Desktop
+    // originator is admitted by the discovery API.
+    if (page.sessions.length) {
+      const discovered = page.sessions.find(s => s.threadId === first.threadId);
+      assert.equal(discovered.projectId, projectId);
+      assert.equal(discovered.workspace, first.workspace);
+      assert.equal(discovered.projectWorkspace, workspace);
+    }
+    t.diagnostic('Project-linked worktree, ' + page.sessions.length + ' Desktop records, three turns, Board nonce and three isolated wake receipts');
+  } finally {
+    try { await mcp?.close(); } finally { temp.remove(); }
+  }
+});
+
+test('macOS CLI changes access on the original thread, retaining context across daemon restart',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const temp = fixture();
+    const { env, workspace, dataDir } = temp;
+    const host = { hostConversationId: randomUUID() };
+    const store = new StateStore(dataDir);
+    const bridge = new SessionBridge(store);
+    const tick = () => bridge.tick(async () => {});
+    const nonce = randomUUID();
+    const probe = "Run exactly this command once with no other tools, retries or file edits. " +
+      "Reply with the token and the exit code only.\n/usr/bin/sandbox-exec -p " +
+      "'(version 1)(deny default)(allow file-read*)(allow process-exec)(allow sysctl-read)(allow mach-lookup)' /usr/bin/true";
+    let mcp;
+    try {
+      const auth = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
+      if (fs.existsSync(auth)) fs.symlinkSync(auth, path.join(env.CODEX_HOME, 'auth.json'));
+      temp.initRepo();
+      await tick();
+      mcp = startMcp(temp);
+      const first = await mcp.tool('session_create', { ...host, workspace,
+        message: 'Remember this token for the next two turns and reply only READY. Use no tools. Token ' + nonce });
+      const session = { ...host, threadId: first.threadId };
+      const result = async turnId => {
+        for (let n = 0; n < 300; n++) {
+          await tick();
+          const row = await mcp.tool('session_result', { ...session, turnId });
+          if (row.status === 'waiting') return row.finalMessage;
+          assert.ok(['starting', 'working'].includes(row.status), JSON.stringify(row));
+          await sleep(500);
+        }
+        assert.fail('Access test timed out');
+      };
+      assert.match(await result(first.turnId), /READY/);
+      let expectedTurnId = first.turnId;
+      const [record] = store.listSessions();
+      for (const [sandbox, code] of [['workspace-write', 71], ['danger-full-access', 0]]) {
+        const change = await mcp.tool('session_set_access', { ...session, expectedTurnId, sandbox });
+        assert.equal(change.turnId, expectedTurnId);
+        assert.equal(change.sandbox, sandbox);
+        if (code === 0) {
+          await mcp.close();
+          mcp = startMcp(temp);
+        }
+        const next = await mcp.tool('session_send', { ...session, expectedTurnId,
+          message: 'Recall the token from the first turn. ' + probe });
+        assert.equal(next.threadId, first.threadId);
+        assert.ok((await result(next.turnId)).includes(nonce));
+        const commands = store.readWorkerEvents(null, record.sessionId, 500).filter(e =>
+          e.params?.turnId === next.turnId && e.method === 'item/completed' && e.params.item?.type === 'commandExecution');
+        assert.deepEqual(commands.map(e => e.params.item.exitCode), [code]);
+        expectedTurnId = next.turnId;
+      }
+      assert.equal(store.listSessions().length, 1);
+      t.diagnostic('Same thread and nonce, nested sandbox denied then successful');
+    } finally {
+      try { await mcp?.close(); } finally { temp.remove(); }
+    }
+  });

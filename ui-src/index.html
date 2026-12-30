@@ -16,6 +16,7 @@
         <circle cx="16" cy="3" r="3"/><circle cx="4" cy="23" r="3"/><circle cx="28" cy="23" r="3"/></g>
       </symbol>
       <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8.4 8.4 0 1 0 0 5m0-11v6h-6"/></symbol>
+      <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
       <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
       <symbol id="chat" viewBox="0 0 24 24"><path d="M3 19V6q0-3 3-3h12q3 0 3 3v9q0 3-3 3H8l-5 3zM8 9h8m-8 4h5"/></symbol>
       <symbol id="team" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 4a4 4 0 0 1 0 8m2 3a5 5 0 0 1 4 5"/></symbol>
@@ -29,32 +30,47 @@
       <symbol id="send" viewBox="0 0 24 24"><path d="m3 10 18-7-7 18-3-8zM11 13 21 3"/></symbol>
       <symbol id="open" viewBox="0 0 24 24"><path d="M14 3h7v7m0-7L9 15m1-10H4v15h15v-6"/></symbol>
       <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+      <symbol id="archive" viewBox="0 0 24 24"><path d="M3 4h18v4H3zM5 8v12h14V8m-9 5h4"/></symbol>
+      <symbol id="restore" viewBox="0 0 24 24"><path d="m8 4-5 5 5 5M3 9h11a6 6 0 0 1 0 12H9"/></symbol>
     </defs>
   </svg>
 
   <header>
     <div class="top row">
       <div class="brand row"><svg aria-hidden="true"><use href="#hub"/></svg>Codex Swarm</div>
-      <select id="swarm" aria-label="Select swarm" disabled><option>Connecting…</option></select>
+      <div id="new-speed" class="row" hidden></div>
       <span id="live" class="badge" role="status">Connecting</span>
-      <span id="usage" class="row"><svg class="icon" aria-hidden="true"><use href="#tokens"/></svg><span id="count">—</span></span>
       <button id="refresh-board" aria-label="Refresh dashboard" title="Refresh dashboard" disabled><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg></button>
     </div>
     <nav class="row" aria-label="Dashboard views">
-      <button data-tab="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Overview</button>
-      <button data-tab="board"><svg class="icon" aria-hidden="true"><use href="#chat"/></svg>Board<span id="unread" hidden></span></button>
-      <button data-tab="workers"><svg class="icon" aria-hidden="true"><use href="#team"/></svg>Workers</button>
-      <button data-tab="graph"><svg class="icon" aria-hidden="true"><use href="#graph-icon"/></svg>Graph</button>
+      <button data-panel="projects" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#folder"/></svg>Projects</button>
+      <button data-panel="swarms"><svg class="icon" aria-hidden="true"><use href="#team"/></svg>Swarms</button>
+      <span id="scope"></span>
     </nav>
+    <div id="swarm-tools" hidden>
+      <div class="row swarm-picker">
+        <select id="swarm" aria-label="Select swarm" disabled><option>Connecting…</option></select>
+        <span id="swarm-context" class="small truncate"></span>
+        <span id="usage" class="row"><svg class="icon" aria-hidden="true"><use href="#tokens"/></svg><span id="count">—</span></span>
+      </div>
+      <nav class="row" aria-label="Swarm views">
+        <button data-tab="overview" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#grid"/></svg>Overview</button>
+        <button data-tab="board"><svg class="icon" aria-hidden="true"><use href="#chat"/></svg>Board<span id="unread" hidden></span></button>
+        <button data-tab="workers"><svg class="icon" aria-hidden="true"><use href="#team"/></svg>Workers</button>
+        <button data-tab="graph"><svg class="icon" aria-hidden="true"><use href="#graph-icon"/></svg>Graph</button>
+      </nav>
+    </div>
   </header>
   <div id="connection" role="alert" hidden></div>
   <div id="notice" role="status" hidden><span></span><button aria-label="Dismiss">×</button></div>
   <main>
+    <p id="session-warning" role="status" hidden></p>
+    <div id="desktop" role="region" aria-label="Codex sessions" hidden></div>
     <section id="empty" class="blank"><svg aria-hidden="true"><use href="#hub"/></svg><h2>Connecting to Codex Swarm…</h2><p></p></section>
     <section id="overview" aria-label="Overview" hidden>
       <div id="goal"></div>
       <div id="stats"></div>
-      <div class="section-title row"><h2>Workers</h2><span id="worker-count"></span></div>
+      <div class="section-title row"><h2>Workers</h2><span id="worker-count"></span><div id="worker-archive-tools"></div></div>
       <div id="cards"></div>
     </section>
     <section id="board" aria-label="Board" hidden>
@@ -91,6 +107,25 @@
       <div id="legend" class="row"></div>
     </section>
   </main>
+  <dialog id="session-dialog" aria-labelledby="session-title">
+    <div class="row chat-head"><div class="identity"><h2 id="session-title" class="truncate"></h2>
+      <div class="small truncate" id="session-subtitle"></div>
+      <div class="small" id="session-checkout" hidden></div></div>
+      <button id="chat-close" aria-label="Close session">×</button></div>
+    <div id="chat-feed" tabindex="0" aria-label="Conversation">
+      <button id="chat-older" hidden>Earlier messages</button>
+      <div id="chat-messages"></div>
+    </div>
+    <div id="chat-questions" hidden></div>
+    <div class="chat-bottom">
+      <div id="chat-hint" class="small"></div>
+      <div id="chat-notice" role="status" hidden></div>
+      <textarea id="chat-input" maxlength="16000" rows="3" aria-label="Message"></textarea>
+      <div class="row"><button id="chat-interrupt" class="danger" hidden>Interrupt</button>
+        <button id="chat-desktop" hidden>Open in Codex</button>
+        <button id="chat-send" class="primary" hidden>Send</button></div>
+    </div>
+  </dialog>
   <dialog id="confirm-kill">
     <h2>Kill worker?</h2>
     <p></p>

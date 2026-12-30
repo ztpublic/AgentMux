@@ -1,0 +1,7 @@
+{
+  "display_name": "Codex session notifications",
+  "description": "Watch explicitly attached local Codex sessions and notify their Antigravity conversations.",
+  "command": "node",
+  "args": ["${PLUGIN_ROOT}/scripts/sidecar.mjs", "--data-dir=${PLUGIN_DATA}"],
+  "restart_policy": "always"
+}
