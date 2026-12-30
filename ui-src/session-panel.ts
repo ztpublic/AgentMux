@@ -1,11 +1,18 @@
 export type Session = {
-  threadId: string; turnId?: string; title?: string; workspace: string; status: string;
+  board?: 'native' | 'relay' | 'none'; swarmId?: string; sandbox?: string;
+  threadId: string; turnId?: string; title?: string; workspace: string; projectWorkspace?: string; status: string;
   parentThreadId?: string; allowQueue?: boolean; source: 'desktop' | 'worker'; name?: string;
   lastActivity?: string; issue?: string; taskSummary?: string; runStartedAt?: string; runEndedAt?: string;
+  usage?: { inputTokens: number; outputTokens: number; averageTps: number; recentTps?: number;
+    sessionInputTokens?: number; sessionOutputTokens?: number };
   dispatch?: { phase: string; resume?: string };
   question?: { kind: string; answerIn: 'antigravity' | 'desktop' | 'pending'; questionId: string; turnId: string };
-  control?: { owner: string; token?: string; canSend: boolean; canSteer: boolean; canInterrupt: boolean; canOpen: boolean };
+  control?: { owner: string; token?: string; canSend: boolean; canSteer: boolean; canInterrupt: boolean; canOpen: boolean;
+    canArchive?: boolean; archived?: boolean; nextFast?: boolean; speedPending?: boolean };
 };
+
+export const accessLabel = (sandbox?: string) => sandbox === 'danger-full-access' ? 'Full access'
+  : sandbox === 'workspace-write' ? 'Workspace write' : sandbox === 'read-only' ? 'Read only' : '';
 
 type Chat = { messages: { role: string; text: string }[]; nextCursor?: string | null };
 type Request = (args: Record<string, unknown>) => Promise<any>;
@@ -36,7 +43,12 @@ export function sessionPanel(request: Request, refresh: () => void, openDesktop:
     const action = answering ? 'Answer' : q ? '' : c?.canSteer ? 'Steer' : c?.canSend ? 'Send' : '';
     const inDesktop = c?.owner === 'desktop';
     get('session-title').textContent = session.title || session.threadId;
-    get('session-subtitle').textContent = [session.workspace.split('/').at(-1), status, session.threadId.slice(-8)].join(' · ');
+    const project = session.projectWorkspace || session.workspace;
+    get('session-subtitle').title = session.workspace;
+    const checkout = get('session-checkout');
+    checkout.hidden = session.source !== 'worker' || project === session.workspace;
+    checkout.textContent = checkout.hidden ? '' : 'Worktree · ' + session.workspace;
+    get('session-subtitle').textContent = [project.split('/').at(-1), accessLabel(session.sandbox), status, session.threadId.slice(-8)].filter(Boolean).join(' · ');
     interrupt.hidden = !c?.canInterrupt;
     interrupt.textContent = confirmation ? 'Confirm interrupt' : 'Interrupt';
     interrupt.disabled = pending;

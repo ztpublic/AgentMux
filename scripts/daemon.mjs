@@ -14,7 +14,8 @@ const methods = new Set([
   'health', 'swarmCreate', 'swarmStatus', 'workerSpawn', 'workerWait', 'workerSteer',
   'workerFork', 'workerResult', 'workerCancel', 'workerWorktree', 'boardPost', 'boardRead',
   'codexReview', 'uiSnapshot', 'uiOpenSession', 'uiWorkerDetail',
-  'sessionCreate', 'sessionFork', 'sessionSteer', 'sessionInterrupt', 'sessionHistory', 'uiSession',
+  'swarmAddSession', 'swarmRemoveSession', 'sessionWorktree',
+  'sessionCreate', 'sessionSetAccess', 'sessionFork', 'sessionSteer', 'sessionInterrupt', 'sessionHistory', 'uiSession',
   'sessionList', 'sessionRead', 'sessionAttach', 'sessionDetach', 'sessionStatus', 'sessionResult', 'sessionQueue', 'sessionQuestion', 'sessionAnswer',
 ]);
 

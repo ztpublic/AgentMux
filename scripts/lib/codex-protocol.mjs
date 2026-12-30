@@ -165,26 +165,26 @@ export class CodexAppServerClient extends EventEmitter {
     this.pending.clear();
   }
 
-  threadStart({ cwd, model, effort, approvalPolicy, sandbox, ephemeral = false, dynamicTools, developerInstructions, extraConfig }) {
+  threadStart({ cwd, runtimeWorkspaceRoots, environments, projectId, model, serviceTier, effort, approvalPolicy, sandbox, ephemeral = false, dynamicTools, developerInstructions, extraConfig }) {
     return this.request('thread/start', {
-      cwd, model, config: { model_reasoning_effort: effort, ...extraConfig }, approvalPolicy, sandbox, ephemeral,
+      cwd, runtimeWorkspaceRoots, environments, projectId, model, serviceTier, config: { model_reasoning_effort: effort, ...extraConfig }, approvalPolicy, sandbox, ephemeral,
       ...(dynamicTools?.length ? { dynamicTools } : {}),
       ...(developerInstructions ? { developerInstructions } : {}),
     });
   }
 
-  threadResume({ threadId, model, effort, sandbox, approvalPolicy, cwd, developerInstructions, extraConfig }) {
+  threadResume({ threadId, runtimeWorkspaceRoots, model, serviceTier, effort, sandbox, approvalPolicy, cwd, developerInstructions, extraConfig }) {
     return this.request('thread/resume', {
-      threadId, model, sandbox, approvalPolicy, cwd, developerInstructions,
+      threadId, runtimeWorkspaceRoots, model, serviceTier, sandbox, approvalPolicy, cwd, developerInstructions,
       config: { model_reasoning_effort: effort, ...extraConfig },
     });
   }
 
-  threadFork({ threadId, ephemeral = false, lastTurnId, beforeTurnId, cwd, model, effort,
+  threadFork({ threadId, runtimeWorkspaceRoots, ephemeral = false, lastTurnId, beforeTurnId, cwd, model, serviceTier, effort,
     approvalPolicy, sandbox, developerInstructions, extraConfig }) {
     if (lastTurnId && beforeTurnId) throw new Error('Specify only one of lastTurnId and beforeTurnId');
     return this.request('thread/fork', {
-      threadId, ephemeral, lastTurnId, beforeTurnId, cwd, model, approvalPolicy, sandbox, developerInstructions,
+      threadId, runtimeWorkspaceRoots, ephemeral, lastTurnId, beforeTurnId, cwd, model, serviceTier, approvalPolicy, sandbox, developerInstructions,
       ...(effort || extraConfig ? { config: { model_reasoning_effort: effort, ...extraConfig } } : {}),
     });
   }
@@ -208,9 +208,9 @@ export class CodexAppServerClient extends EventEmitter {
     return this.request('thread/archive', { threadId });
   }
 
-  turnStart({ threadId, input, model, effort, approvalPolicy, sandboxPolicy, cwd, outputSchema }) {
+  turnStart({ threadId, input, runtimeWorkspaceRoots, environments, model, serviceTier, effort, approvalPolicy, sandboxPolicy, cwd, outputSchema }) {
     return this.request('turn/start', {
-      threadId, input: userInput(input), model, effort, approvalPolicy, sandboxPolicy, cwd, outputSchema,
+      threadId, input: userInput(input), runtimeWorkspaceRoots, environments, model, serviceTier, effort, approvalPolicy, sandboxPolicy, cwd, outputSchema,
     });
   }
 

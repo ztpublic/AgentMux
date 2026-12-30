@@ -34,6 +34,12 @@ async function perform(threadId, turnId, text, requestId) {
     const reply = await request(id, 'item/tool/call', {
       ...ids, callId: String(id), namespace: null, tool, arguments: args,
     });
+    if (tool === 'board_read' && !threads.get(threadId).member) {
+      assert.equal(reply.success, false);
+      assert.match(reply.contentItems[0].text, /active Swarm role/);
+      trace({ ...ids, denied: tool });
+      return null;
+    }
     assert.equal(reply.success, true, JSON.stringify(reply));
     assert.equal(reply.contentItems.length, 1);
     assert.equal(reply.contentItems[0].type, 'inputText');
@@ -46,7 +52,7 @@ async function perform(threadId, turnId, text, requestId) {
     const read = dynamic('board_read', { since_seq: 0 }, requestId);
     if (requestId) send({ id: requestId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
     const board = await read;
-    assert.ok(Array.isArray(board.messages));
+    if (board) assert.ok(Array.isArray(board.messages));
     if (text === 'async-active' || text === 'async-ended') {
       notify('item/completed', { item: { type: 'agentMessage', id: 'call_color', delivery: 'async',
         text: 'Which color?', questions: [{ title: 'Which color?', options: ['Blue', 'Red'] }] } });
@@ -67,17 +73,19 @@ async function perform(threadId, turnId, text, requestId) {
       assert.deepEqual(response, { answers: { choice: { answers: ['Blue'] } } });
       trace({ answered: true, ...ids });
     }
-    assert.ok((await dynamic('worker_status', {})).workers.length);
+    if (board) assert.ok((await dynamic('worker_status', {})).workers.length);
     const writing = text === 'write';
-    if (writing) fs.writeFileSync(path.join(threads.get(threadId).cwd, 'mock.txt'), 'mock change\n');
+    if (writing) fs.writeFileSync(path.join(threads.get(threadId).runtimeCwd, 'mock.txt'), 'mock change\n');
     const summary = 'finished ' + text.replaceAll('@', '');
-    const post = await dynamic('board_post', { text: '@coordinator ' + summary });
-    assert.ok(post.seq > board.headSeq);
-    const report = await dynamic('worker_report', {
-      status: 'done', summary, verification: 'mock verified', files_changed: writing ? ['mock.txt'] : [], blockers: [],
-    });
-    assert.equal(report.reported, true);
-    assert.ok(report.seq > post.seq);
+    if (board) {
+      const post = await dynamic('board_post', { text: '@coordinator ' + summary });
+      assert.ok(post.seq > board.headSeq);
+      const report = await dynamic('worker_report', {
+        status: 'done', summary, verification: 'mock verified', files_changed: writing ? ['mock.txt'] : [], blockers: [],
+      });
+      assert.equal(report.reported, true);
+      assert.ok(report.seq > post.seq);
+    }
     notify('item/agentMessage/delta', { delta: summary });
     notify('item/completed', { item: { type: 'agentMessage', text: summary } });
     notify('thread/tokenUsage/updated', { tokenUsage: { total: { totalTokens: 42 } } });
@@ -100,16 +108,24 @@ function handle({ id, method, params: p, error, result }) {
   const reply = result => send({ id, result });
   if (method === 'initialize') {
     assert.equal(p.capabilities.experimentalApi, true);
-    return reply({ userAgent: 'mock-codex', codexHome: process.env.CODEX_HOME });
+    return reply({ userAgent: process.env.MOCK_APP_VERSION || 'mock-codex', codexHome: process.env.CODEX_HOME });
   }
   if (method === 'initialized') {
     initialized = true;
     return;
   }
   assert.ok(initialized);
+  if (method === 'config/read') return reply({ config: { service_tier: 'priority' } });
+  if (method === 'model/list') return reply({ data: [
+    { model: 'gpt-6.3-astra', serviceTiers: process.env.MOCK_NO_FAST ? [] : [{ id: 'priority', name: 'Fast' }] },
+  ] });
   if (method === 'experimentalFeature/list') {
     return reply(p.cursor ? { data: [{ name: 'respect_system_proxy', enabled: true }] }
       : { data: [], nextCursor: 'page-2' });
+  }
+  if (method === 'project/list') {
+    if (!process.env.MOCK_PROJECTS) return send({ id, error: { code: -32601, message: 'No project API' } });
+    return reply(JSON.parse(process.env.MOCK_PROJECTS)[p.cursor || 'first']);
   }
   if (method === 'thread/list' || method === 'thread/read') {
     if (!process.env.MOCK_THREADS) return send({ id, error: { code: -32601, message: 'Metadata RPC unavailable' } });
@@ -122,7 +138,7 @@ function handle({ id, method, params: p, error, result }) {
     assert.equal(p.currentAccountOnly, true);
     if (p.searchTerm === 'error') return send({ id, error: { code: -32602, message: 'Search rejected' } });
     const start = Number(p.cursor || 0);
-    const data = threads.filter(t => t.cwd === p.cwd && (!p.searchTerm || t.name?.includes(p.searchTerm)));
+    const data = threads.filter(t => [p.cwd].flat().includes(t.cwd) && (!p.searchTerm || t.name?.includes(p.searchTerm)));
     return reply({ data: data.slice(start, start + p.limit),
       nextCursor: start + p.limit < data.length ? String(start + p.limit) : null });
   }
@@ -148,13 +164,23 @@ function handle({ id, method, params: p, error, result }) {
     assert.ok(['read-only', 'workspace-write', 'danger-full-access'].includes(p.sandbox));
     assert.equal(p.approvalPolicy, 'never');
     assert.ok(p.config.model_reasoning_effort);
-    const threadId = method === 'thread/resume' ? p.threadId : 'thread-' + nextThread++;
-    threads.set(threadId, p);
-    return reply({ thread: { id: threadId }, model: p.model, reasoningEffort: p.config.model_reasoning_effort });
+    const threadId = method === 'thread/resume' ? p.threadId : 'thread-' + process.pid + '-' + nextThread++;
+    threads.set(threadId, { ...p, member: !!p.developerInstructions?.startsWith('You are worker @') });
+    return reply({ thread: { id: threadId, projectId: p.projectId }, model: p.model,
+      serviceTier: p.serviceTier === null ? 'default' : 'priority', reasoningEffort: p.config.model_reasoning_effort });
   }
   const { threadId } = p;
   const thread = threads.get(threadId);
   assert.ok(thread);
+  if (method === 'thread/metadata/update') {
+    thread.projectId = p.projectId;
+    return reply({ thread: { id: threadId, projectId: p.projectId } });
+  }
+  if (method === 'thread/inject_items') {
+    assert.equal(p.items[0].role, 'developer');
+    thread.member = p.items[0].content[0].text.startsWith('You are worker @');
+    return reply({});
+  }
   if (method === 'thread/archive') {
     threads.delete(threadId);
     return reply({});
@@ -167,12 +193,13 @@ function handle({ id, method, params: p, error, result }) {
   if (method === 'turn/steer') {
     assert.equal(p.expectedTurnId, thread.active);
     reply({ turnId: thread.active });
+    if (p.input[0].text === 'hold') return;
     if (p.input[0].text === 'finish without reading') {
       return send({ method: 'turn/completed', params: { threadId, turn: { id: thread.active, status: 'completed' } } });
     }
     return void perform(threadId, thread.active, p.input[0].text);
   }
-  const turnId = 'turn-' + nextTurn++;
+  const turnId = 'turn-' + process.pid + '-' + nextTurn++;
   thread.active = turnId;
   const turn = { id: turnId, status: 'inProgress', items: [] };
   // Early notifications must be buffered until the turn ID is known.
@@ -187,6 +214,7 @@ function handle({ id, method, params: p, error, result }) {
   }
   assert.equal(method, 'turn/start');
   assert.equal(p.cwd, thread.cwd);
+  thread.runtimeCwd = p.environments?.[0].cwd ?? p.cwd;
   assert.equal(p.effort, thread.config.model_reasoning_effort);
   assert.equal(p.model, thread.model);
   assert.equal(p.input[0].type, 'text');

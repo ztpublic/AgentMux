@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { DesktopRunner } from './desktop-runner.mjs';
+import { dispatchPolicy } from './dispatch-policy.mjs';
 import { questionId, SessionQuestions } from './session-questions.mjs';
 import { atomicWrite } from './config.mjs';
 import { checkId, observe, readResult, readTaskSummary, recoverCardMetadata, recoverQuestion, scan, taskSummary, withSessionTitles } from './desktop-sessions.mjs';
@@ -202,6 +203,15 @@ export class SessionBridge {
   }
 
   workerEnded(swarm, worker) {
+    // A Bot session keeps its thread-based return address even if the role
+    // is removed between completion and Sidecar delivery.
+    if (worker.keepSession || !swarm) {
+      const { hostConversationId, threadId, turnId, startedAt, status, sessionId } = worker;
+      if (threadId) this.notice({ key: [sessionId, turnId ?? startedAt].join('/'),
+        hostConversationId, threadId, turnId, status, plugin: true,
+        ...(swarm ? { swarmId: swarm.swarmId, name: worker.name } : { standalone: true }) });
+      return;
+    }
     if (!swarm.background) return;
     const { name, status, turnId, startedAt } = worker;
     this.change(state => enqueue(state, { key: [swarm.swarmId, name, turnId ?? startedAt].join('/'),
@@ -273,7 +283,7 @@ export class SessionBridge {
 export async function sendNotice(event) {
   const target = checkId(event.hostConversationId, 'Antigravity conversation');
   let notice = event.threadId
-    ? (event.standalone ? 'Plugin thread ' : 'Desktop thread ') + event.threadId + ', turn ' + event.turnId + ' ' + event.status + '. If authorized, use session_result with this exact turnId.'
+    ? (event.plugin || event.standalone ? 'Plugin thread ' : 'Desktop thread ') + event.threadId + ', turn ' + event.turnId + ' ' + event.status + '. If authorized, use session_result with this exact turnId.'
     : 'Swarm ' + event.swarmId + ', worker @' + event.name + ', turn ' + (event.turnId || 'unavailable') +
       ' stopped (' + event.status + '). Check worker_result and verify the turn ID.';
   if (event.questionId) {
@@ -283,6 +293,7 @@ export async function sendNotice(event) {
           'For answerIn=desktop direct the user to the original Codex Desktop card. Only for answerIn=antigravity ask ' +
           'the user and call session_answer once with their explicit choice. Never queue or steer answers yourself.');
   }
+  if (!event.questionId) notice += ' ' + dispatchPolicy;
   const message = '[Codex Bot] ' + notice + ' Briefly update the user. An ended turn alone does not establish task success. Do not start new work.';
   const { stdout } = await run('agentapi', ['send-message', target, message], { timeout: 20000, maxBuffer: 65536 });
   if (JSON.parse(stdout).response?.sendMessage?.recipientId !== target) throw new Error('No matching agentapi receipt');

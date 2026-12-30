@@ -9,6 +9,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { SessionBridge, sendNotice } from '../scripts/lib/session-bridge.mjs';
 import { SessionManager } from '../scripts/lib/session-manager.mjs';
+import { SessionUsage } from '../scripts/lib/session-usage.mjs';
 import { StateStore } from '../scripts/lib/state-store.mjs';
 import { fixture, script, startMcp, waitForWorker } from './support.mjs';
 
@@ -231,7 +232,7 @@ test('background workers notify once, foreground workers keep Stop and missing s
   const worker = await mcp.tool('worker_spawn', { swarmId, name: 'hello', brief: 'test', mode: 'shared' });
   await waitForWorker(mcp.tool, worker);
   const record = store.getWorker(swarmId, 'hello');
-  assert.equal(record.sandbox, 'workspace-write');
+  assert.equal(record.sandbox, 'danger-full-access');
   const sent = [];
   await bridge.tick(e => sent.push(e));
   bridge.workerEnded(store.getSwarm(swarmId), record);
@@ -268,6 +269,11 @@ test('agentapi must acknowledge the requested conversation and the wake contains
   assert.equal(recipient, ids.hostConversationId);
   assert.ok(notice.includes(event.turnId));
   assert.doesNotMatch(notice, /private content/);
+  assert.match(notice, /session_create.*no swarmId.*Do not start new work/);
+  await sendNotice({ ...event, questionId: randomUUID() });
+  const question = JSON.parse(fs.readFileSync(cli + '.args'))[2];
+  assert.match(question, /session_answer/);
+  assert.doesNotMatch(question, /session_create/);
 });
 
 async function idleFixture(t, options = {}) {
@@ -1205,4 +1211,824 @@ test('a large selected roster keeps its chat controls without duplicating full s
   const selected = snap.workers.at(-1);
   const chat = await tool('ui_session', { threadId: selected.threadId, token: selected.session.control.token, action: 'history' });
   assert.ok(chat.messages.length);
+});
+
+async function settled(tool, session) {
+  for (let i = 0; i < 100; i++) {
+    const row = await tool('session_read', session);
+    if (!['working', 'starting'].includes(row.status)) return row;
+    await sleep(30);
+  }
+  assert.fail('Session did not settle');
+}
+
+test('standalone sessions have no hidden swarm, use distinct identities and keep the Stop fallback', async t => {
+  const { tool, host, workspace, store, hook, dataDir, bridge } = await compatibilityFixture(t);
+  const args = { ...host, workspace, name: 'same', message: 'hold' };
+  const sessions = await Promise.all([tool('session_create', args), tool('session_create', args)]);
+  assert.notEqual(sessions[0].threadId, sessions[1].threadId);
+  assert.equal(store.listSessions({ swarmId: null }).length, 2);
+  assert.deepEqual(store.listSwarms(), []);
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'swarms')), []);
+  assert.equal(store.getConversationActive(host.hostConversationId), null);
+  assert.equal(hook('pre-tool'), '');
+  assert.equal(hook('stop'), '');
+  fs.unlinkSync(path.join(dataDir, 'sidecar.heartbeat'));
+  assert.match(JSON.parse(hook('stop')).reason, /session_status/);
+  await bridge.tick();
+  for (const s of sessions) {
+    assert.equal(s.board, 'none');
+    assert.ok(s.supportsBoardTools && !s.swarmId);
+    await tool('session_interrupt', { ...host, threadId: s.threadId, expectedTurnId: s.turnId });
+    assert.equal((await settled(tool, { ...host, threadId: s.threadId })).status, 'cancelled');
+  }
+  assert.equal(bridge.read().pending.length, 2);
+  const unbound = await tool('swarm_create', { workspace, title: 'unbound', goal: 'test' });
+  assert.equal((await tool('open_board', { swarmId: unbound.swarmId })).managedSessions.length, 0);
+});
+
+test('native role changes keep one thread and one delivery, gate tools and reject stale controls', async t => {
+  const { tool, raw, host, workspace, store, bridge, create, env } = await compatibilityFixture(t);
+  const first = await tool('session_create', { ...host, workspace, name: 'initial', title: 'test', message: 'start', mustNotTouch: ['secret.txt'] });
+  const session = { ...host, threadId: first.threadId };
+  assert.equal((await settled(tool, session)).status, 'waiting');
+  const [original] = store.listSessions();
+  const before = (await tool('ui_snapshot', host)).managedSessions[0];
+  const { swarmId } = await create('group', { background: true });
+  const role = { ...session, swarmId };
+  const args = { ...role, name: 'reviewer', expectedTurnId: first.turnId };
+  const joined = await tool('swarm_add_session', args);
+  assert.equal(joined.board, 'native');
+  assert.equal(joined.turnId, first.turnId);
+  assert.equal((await tool('swarm_add_session', args)).name, 'reviewer');
+  assert.equal(store.getWorker(swarmId, 'reviewer').sessionId, original.sessionId);
+  assert.equal(store.getSwarm(swarmId).workerCount, 1);
+  assert.equal((await tool('session_list', host)).sessions.length, 1);
+  assert.ok((await raw('ui_session', { ...session, token: before.control.token, action: 'history' })).isError);
+  assert.ok((await raw('swarm_remove_session', { ...role, expectedTurnId: 'stale' })).isError);
+  const requestId = randomUUID();
+  const next = await tool('session_send', { ...session, requestId, message: 'hold' });
+  assert.equal(next.threadId, first.threadId);
+  assert.ok((await tool('session_queue', { ...session, requestId, message: 'hold' })).duplicate);
+  assert.ok((await raw('swarm_remove_session', role)).isError);
+  await tool('worker_steer', { swarmId, name: 'reviewer', message: 'test joined' });
+  const done = await waitForWorker(tool, next);
+  assert.equal(done.worker.handoff.summary, 'finished test joined');
+  const leaving = await tool('swarm_remove_session', role);
+  assert.equal(leaving.board, 'none');
+  assert.equal(leaving.name, 'initial');
+  assert.equal(leaving.turnId, next.turnId);
+  assert.equal(store.getSwarm(swarmId).workerCount, 0);
+  assert.ok((await raw('worker_steer', { swarmId, name: 'reviewer', message: 'stale' })).isError);
+  const head = (await tool('board_read', { swarmId })).headSeq;
+  await tool('session_send', { ...session, message: 'back' });
+  assert.equal((await settled(tool, session)).status, 'waiting');
+  assert.equal((await tool('board_read', { swarmId })).headSeq, head);
+  assert.equal(store.listSessions().length, 1);
+  assert.equal(bridge.read().pending.length, 3);
+  const rpc = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rpc.filter(e => e.method === 'thread/start').length, 1);
+  const prompt = rpc.find(e => e.method === 'thread/start').params.developerInstructions;
+  assert.match(prompt, /secret.txt/);
+  assert.doesNotMatch(prompt, /worker_report|board_read/);
+  assert.match(rpc.filter(e => e.method === 'thread/inject_items').at(-1).params.items[0].content[0].text, /secret.txt/);
+  assert.equal(rpc.filter(e => e.method === 'turn/start').length, 3);
+  assert.equal(rpc.filter(e => e.denied === 'board_read').length, 2);
+  assert.ok(!rpc.some(e => ['thread/fork', 'thread/resume', 'thread/archive'].includes(e.method)));
+});
+
+test('Desktop roles need coordinator relay and never queue or implicitly grant access', async t => {
+  const { tool, raw, ids, host, create, bridge, env, append } = await compatibilityFixture(t);
+  append('task_started', randomUUID());
+  await tool('session_attach', ids);
+  const { swarmId } = await create('relay');
+  const args = { ...ids, swarmId };
+  const linked = await tool('swarm_add_session', { ...args, name: 'desk' });
+  assert.equal(linked.board, 'relay');
+  assert.equal(linked.threadId, ids.threadId);
+  assert.equal(linked.allowQueue, false);
+  assert.equal(linked.control.canSend, false);
+  assert.equal(linked.supportsBoardTools, false);
+  assert.equal(linked.control.canOpen, true);
+  assert.equal((await tool('session_list', host)).sessions[0].swarmId, swarmId);
+  const other = await create('other');
+  assert.ok((await raw('swarm_add_session', { ...args, swarmId: other.swarmId })).isError);
+  assert.ok((await raw('swarm_add_session', { ...args, hostConversationId: randomUUID() })).isError);
+  assert.ok((await raw('worker_spawn', { swarmId, name: 'desk', brief: 'collision' })).isError);
+  for (const target of ['desk', 'all']) {
+    const post = await tool('board_post', { swarmId, text: '@' + target + ' note', steer: true });
+    assert.deepEqual(post.relayTo, ['desk']);
+    assert.deepEqual(post.message.meta.relayTo, ['desk']);
+  }
+  const board = await tool('board_read', { swarmId });
+  assert.equal(board.relays[0].threadId, ids.threadId);
+  assert.deepEqual(board.workers, []);
+  assert.deepEqual((await tool('worker_wait', { swarmId })).workers, []);
+  const snap = await tool('ui_snapshot', { ...host, swarmId });
+  assert.equal(snap.desktop.sessions[0].board, 'relay');
+  assert.equal(snap.graph.edges[0].to, 'desk');
+  assert.deepEqual(snap.managedSessions, []);
+  assert.ok((await raw('session_send', { ...ids, message: 'denied' })).isError);
+  assert.equal((await tool('swarm_remove_session', args)).board, 'none');
+  assert.ok(bridge.read().watches[ids.threadId]);
+  await tool('swarm_add_session', args);
+  await tool('session_detach', ids);
+  assert.deepEqual((await tool('swarm_status', { swarmId })).relays, []);
+  const rpc = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.ok(!rpc.some(e => /^thread\/(?:start|resume|fork|queue|archive)|^turn\//.test(e.method)));
+});
+
+test('joining is scoped, rejects collisions and pending answers and close returns borrowed sessions', async t => {
+  const { tool, raw, create, workspace, host, spawn, store } = await compatibilityFixture(t);
+  const { swarmId } = await create('owner', { background: true });
+  const other = await create('elsewhere', { hostConversationId: randomUUID(), background: true });
+  const old = await spawn(swarmId, 'classic', 'existing');
+  await waitForWorker(tool, old);
+  const s = await tool('session_create', { ...host, workspace, name: 'bot', message: 'async-ended' });
+  const session = { ...host, threadId: s.threadId };
+  const role = { ...session, swarmId };
+  const { question } = await settled(tool, session);
+  assert.ok((await raw('swarm_add_session', role)).isError);
+  await tool('session_answer', { ...session, turnId: s.turnId, questionId: question.questionId, answers: ['Blue'] });
+  await settled(tool, session);
+  assert.ok((await raw('swarm_add_session', { ...role, swarmId: other.swarmId })).isError);
+  assert.ok((await raw('swarm_add_session', { ...role, name: 'classic' })).isError);
+  await tool('swarm_add_session', { ...role, name: 'helper' });
+  const direct = await tool('session_create', { ...host, workspace, swarmId, name: 'direct', message: 'joined', owns: ['file'] });
+  assert.equal(direct.board, 'native');
+  await settled(tool, { ...host, threadId: direct.threadId });
+  assert.deepEqual(store.getWorker(swarmId, 'direct').owns, ['file']);
+  await tool('swarm_status', { swarmId, close: true });
+  const rows = (await tool('session_status', host)).sessions;
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every(row => row.board === 'none' && row.control.canSend));
+  assert.equal((await tool('worker_result', { swarmId, name: 'classic' })).threadId, old.threadId);
+  assert.ok((await raw('swarm_add_session', role)).isError);
+});
+
+test('worktree ownership follows a session across joins, forks and removal', async t => {
+  const { tool, create, initRepo, workspace, host, store } = await compatibilityFixture(t);
+  initRepo();
+  const first = await tool('session_create', { ...host, workspace, mode: 'worktree', message: 'write' });
+  const session = { ...host, threadId: first.threadId };
+  assert.equal((await settled(tool, session)).status, 'waiting');
+  const { swarmId } = await create('review');
+  await tool('swarm_add_session', { ...session, swarmId, name: 'writer' });
+  assert.match((await tool('worker_worktree', { swarmId, name: 'writer', action: 'diff' })).diffText, /mock change/);
+  const fork = await tool('session_fork', { ...session, message: 'review' });
+  assert.equal(fork.board, 'none');
+  assert.equal(fork.projectWorkspace, workspace);
+  await settled(tool, { ...host, threadId: fork.threadId });
+  const returned = await tool('swarm_remove_session', { ...session, swarmId });
+  assert.equal(returned.projectWorkspace, workspace);
+  assert.equal((await tool('session_worktree', { ...session, action: 'diff' })).filesChanged, 1);
+  await tool('session_worktree', { ...session, action: 'cleanup' });
+  assert.ok(store.listSessions().every(s => s.worktreeRemoved));
+  assert.ok(!fs.existsSync(first.workspace));
+});
+
+test('native sessions survive daemon restart and Board mentions follow the current role only', async t => {
+  const temp = fixture();
+  temp.env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  temp.env.MOCK_TRACE = path.join(temp.root, 'trace');
+  const store = new StateStore(temp.dataDir);
+  const bridge = new SessionBridge(store);
+  const host = { hostConversationId: randomUUID() };
+  await bridge.tick();
+  let mcp = startMcp(temp);
+  t.after(async () => { try { await mcp?.close(); } finally { temp.remove(); } });
+  const first = await mcp.tool('session_create', { ...host, workspace: temp.workspace, name: 'alone', message: 'first' });
+  const session = { ...host, threadId: first.threadId };
+  await settled(mcp.tool, session);
+  const groups = [];
+  for (const title of ['A', 'B']) {
+    groups.push(await mcp.tool('swarm_create', { ...host, title, workspace: temp.workspace, goal: title }));
+  }
+  const role = { ...session, swarmId: groups[0].swarmId };
+  await mcp.tool('swarm_add_session', { ...role, name: 'bound' });
+  await mcp.close();
+  mcp = startMcp(temp);
+  const { tool } = mcp;
+  assert.equal((await tool('session_read', session)).board, 'native');
+  await tool('board_post', { swarmId: role.swarmId, text: '@bound first group' });
+  assert.equal((await settled(tool, session)).status, 'waiting');
+  assert.match((await tool('session_result', session)).handoff.summary, /first group/);
+  await tool('swarm_remove_session', role);
+  const second = { ...session, swarmId: groups[1].swarmId };
+  await tool('swarm_add_session', { ...second, name: 'bound' });
+  await tool('board_post', { swarmId: role.swarmId, text: '@bound stale' });
+  await tool('board_post', { swarmId: second.swarmId, text: '@bound second group' });
+  assert.equal((await settled(tool, session)).status, 'waiting');
+  const reply = await tool('session_result', session);
+  assert.match(reply.handoff.summary, /second group/);
+  assert.equal(reply.threadId, first.threadId);
+  assert.equal(bridge.read().pending.filter(e => e.threadId === first.threadId && e.swarmId).length, 2);
+  const trace = fs.readFileSync(temp.env.MOCK_TRACE, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(trace.filter(e => e.method === 'thread/resume').length, 1);
+  assert.equal(trace.filter(e => e.method === 'thread/start').length, 1);
+  assert.equal(trace.filter(e => e.method === 'thread/inject_items').length, 2);
+  assert.equal(trace.filter(e => e.method === 'turn/start').length, 3);
+  assert.doesNotMatch(JSON.stringify(trace.filter(e => e.tool === 'board_read').at(-1)), /first group|stale/);
+});
+
+test('legacy independent sessions join as relays and classic workers retain logs on conversion', async t => {
+  const { tool, store, create, workspace, host } = await compatibilityFixture(t);
+  const group = store.createSwarm({ ...host, swarmId: randomUUID(), workspace, background: true, sessionGroup: true });
+  const { swarmId } = await create('new');
+  const legacy = { threadId: randomUUID(), cwd: workspace, status: 'waiting', name: 'old',
+    turnId: randomUUID(), swarmId: group.swarmId, standalone: true, sessionTitle: 'Old session' };
+  store.saveWorker(group.swarmId, legacy);
+  const role = { ...host, swarmId, threadId: legacy.threadId };
+  assert.equal((await tool('swarm_add_session', role)).board, 'relay');
+  assert.equal((await tool('swarm_remove_session', role)).title, legacy.sessionTitle);
+  const worker = { ...legacy, threadId: randomUUID(), swarmId, standalone: false };
+  store.saveWorker(swarmId, worker);
+  store.appendWorkerLog(swarmId, worker.name, 'before upgrade');
+  const ids = { ...host, threadId: worker.threadId };
+  assert.equal((await tool('swarm_remove_session', { ...ids, swarmId })).board, 'none');
+  assert.equal(store.getWorker(swarmId, worker.name), null);
+  assert.equal((await tool('swarm_add_session', { ...ids, name: 'after', swarmId })).board, 'native');
+  const after = await tool('worker_result', { swarmId, name: 'after' });
+  assert.equal(after.logTail, 'before upgrade');
+  assert.equal(after.threadId, ids.threadId);
+  assert.equal((await tool('session_list', host)).sessions.length, 2);
+});
+
+test('parallel Bot worktrees stay in one project without a swarm and resolve an unambiguous native project across pages', async t => {
+  const f = setup(t);
+  const { env, workspace, ids, bridge, store } = f;
+  const host = { hostConversationId: ids.hostConversationId };
+  f.initRepo();
+  const projectId = randomUUID();
+  env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_TRACE = path.join(f.root, 'trace');
+  env.MOCK_PROJECTS = JSON.stringify({
+    first: { data: [{ id: randomUUID(), roots: [{ path: env.HOME }, { path: workspace }] }], nextCursor: 'more' },
+    more: { data: [{ id: projectId, roots: [{ path: workspace }] }] },
+  });
+  await bridge.tick();
+  const { tool } = f.start();
+  const jobs = await Promise.all(['one', 'two'].map(title =>
+    tool('session_create', { ...host, workspace, mode: 'worktree', title, message: 'hold' })));
+  assert.deepEqual(store.listSwarms(), []);
+  assert.notEqual(jobs[0].workspace, jobs[1].workspace);
+  for (const job of jobs) {
+    assert.equal(job.projectWorkspace, workspace);
+    assert.equal(job.projectId, projectId);
+    assert.equal(job.board, 'none');
+    assert.ok(job.control.canSteer);
+    const rows = await tool('session_list', { ...host, workspace: job.workspace });
+    assert.deepEqual(rows.sessions.map(s => s.threadId), [job.threadId]);
+  }
+  const query = { ...host, workspace, limit: 1 };
+  const page = await tool('session_list', query);
+  const next = await tool('session_list', { ...query, cursor: page.nextCursor });
+  assert.match(page.dispatchPolicy, /session_create.*no swarmId/);
+  assert.equal((await tool('session_status', host)).dispatchPolicy, page.dispatchPolicy);
+  assert.deepEqual(new Set([page.sessions[0].threadId, next.sessions[0].threadId]), new Set(jobs.map(j => j.threadId)));
+  assert.equal((await tool('session_list', { ...host, workspace: env.HOME })).sessions.length, 0);
+  assert.equal((await tool('session_list', { hostConversationId: randomUUID(), workspace })).sessions.length, 0);
+  const group = await tool('swarm_create', { ...host, background: true, title: 'peer', goal: 'peer', workspace: env.HOME });
+  assert.equal(group.dispatchPolicy, page.dispatchPolicy);
+  const peer = await tool('worker_spawn', { swarmId: group.swarmId, workspace, name: 'peer', brief: 'hold' });
+  const role = await tool('session_read', { ...host, threadId: peer.threadId });
+  assert.equal(role.projectId, projectId);
+  assert.equal(role.projectWorkspace, workspace);
+  assert.equal(role.board, 'native');
+  assert.ok(jobs.every(j => store.listSessions().find(s => s.threadId === j.threadId).swarmId === null));
+});
+
+test('ambiguous native projects keep the logical workspace and never start a second thread', async t => {
+  const { workspace, env, root, ids, start, bridge } = setup(t);
+  const host = { hostConversationId: ids.hostConversationId };
+  env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_TRACE = path.join(root, 'trace');
+  env.MOCK_PROJECTS = JSON.stringify({
+    first: { data: [1, 2].map(() => ({ id: randomUUID(), roots: [{ path: workspace }] })) },
+  });
+  await bridge.tick();
+  const { tool } = start();
+  const job = await tool('session_create', { ...host, workspace, message: 'hold' });
+  assert.equal(job.projectWorkspace, workspace);
+  assert.equal(job.projectId, undefined);
+  assert.equal(fs.readFileSync(env.MOCK_TRACE, 'utf8').match(/"thread\/start"/g)?.length, 1);
+});
+
+test('legacy background workers share a project overview and both native and rollout discovery include exact worktrees', async t => {
+  const { env, workspace, root, ids, store, file, bridge, start } = setup(t);
+  const host = { hostConversationId: ids.hostConversationId };
+  const repoRoot = path.dirname(workspace);
+  const records = [];
+  const threads = [];
+  const other = randomUUID();
+  for (const hostConversationId of [host.hostConversationId, host.hostConversationId, other]) {
+    const swarmId = randomUUID(), threadId = randomUUID();
+    const worktreeRoot = path.join(root, 'checkouts', swarmId);
+    const cwd = path.join(worktreeRoot, path.basename(workspace));
+    store.createSwarm({ swarmId, workspace, hostConversationId, background: true, title: 'legacy' });
+    const worker = { swarmId, threadId, name: 'legacy', cwd, status: 'waiting',
+      mode: 'worktree', worktree: { repoRoot, worktreeRoot, workerCwd: cwd } };
+    store.saveWorker(swarmId, worker);
+    records.push(worker);
+    threads.push({ id: threadId, name: 'review', cwd, originator: 'Codex Desktop', createdAt: 1700000000, updatedAt: 1700000010 });
+    fs.writeFileSync(file.replace(ids.threadId, threadId), JSON.stringify({ type: 'session_meta',
+      payload: { id: threadId, cwd, originator: 'Codex Desktop' } }) + '\n');
+  }
+  const swarms = store.listSwarms().map(({ background, ...row }) => row);
+  fs.writeFileSync(store.index, JSON.stringify({ swarms }));
+  const original = fs.readFileSync(store.index, 'utf8');
+  Object.assign(env, { CODEX_SWARM_BIN: script('../test/mock-codex.mjs'), MOCK_TRACE: path.join(root, 'trace'),
+    MOCK_THREADS: path.join(root, 'threads.json') });
+  fs.writeFileSync(env.MOCK_THREADS, JSON.stringify({ threads: [...threads, { ...threads[0], id: randomUUID(), cwd: root }] }));
+  await bridge.tick();
+  const { tool } = start();
+  const expected = new Set(records.slice(0, 2).map(r => r.threadId));
+  for (const args of [host, { ...host, swarmId: records[0].swarmId }]) {
+    const snap = await tool('ui_snapshot', args);
+    assert.deepEqual(new Set(snap.managedSessions.map(s => s.threadId)), expected);
+    assert.ok(snap.managedSessions.every(s => s.projectWorkspace === workspace));
+    assert.equal(snap.workers.length, args.swarmId ? 1 : 0);
+    assert.ok(snap.projectOverview);
+  }
+  assert.equal((await tool('ui_snapshot', {})).managedSessions.length, 3);
+  const managed = await tool('session_list', { ...host, workspace });
+  assert.deepEqual(new Set(managed.sessions.map(s => s.threadId)), expected);
+  const query = { ...host, source: 'app-server', workspace, limit: 1, searchTerm: 'review' };
+  const a = await tool('session_list', query);
+  const b = await tool('session_list', { ...query, cursor: a.nextCursor });
+  assert.equal(b.nextCursor, null);
+  assert.deepEqual(new Set([...a.sessions, ...b.sessions].map(s => s.threadId)), expected);
+  assert.equal((await tool('session_read', { threadId: records[0].threadId })).projectWorkspace, workspace);
+  const local = await tool('session_list', { ...host, workspace, source: 'local' });
+  assert.equal(local.sessions.length, 3);
+  assert.ok(local.sessions.every(s => s.projectWorkspace === workspace));
+  assert.equal(fs.readFileSync(store.index, 'utf8'), original);
+});
+
+test('writable Bot sessions default to full access, keep access across Board roles and switch on the same idle thread', async t => {
+  const { tool, raw, initRepo, workspace, host, env, create, store } = await compatibilityFixture(t);
+  initRepo();
+  const first = await tool('session_create', { ...host, workspace, message: 'first' });
+  assert.equal(first.sandbox, 'danger-full-access');
+  assert.equal(first.mode, 'worktree');
+  const session = { ...host, threadId: first.threadId };
+  const target = { ...session, expectedTurnId: first.turnId };
+  await settled(tool, session);
+  const { swarmId } = await create('peers', { background: true });
+  const joined = await tool('swarm_add_session', { ...target, swarmId, name: 'member' });
+  assert.equal(joined.sandbox, first.sandbox);
+  const change = { ...target, sandbox: 'workspace-write' };
+  for (const args of [{ ...change, expectedTurnId: 'stale' }, { ...change, hostConversationId: randomUUID() },
+    { ...change, sandbox: 'other' }, { ...session, sandbox: 'workspace-write' }]) {
+    assert.ok((await raw('session_set_access', args)).isError);
+  }
+  const reduced = await tool('session_set_access', change);
+  assert.equal(reduced.sandbox, change.sandbox);
+  assert.equal(reduced.turnId, first.turnId);
+  assert.equal(reduced.appliesTo, 'nextTurn');
+  assert.equal(reduced.workspace, first.workspace);
+  const released = await tool('swarm_remove_session', { ...target, swarmId });
+  assert.equal(released.sandbox, change.sandbox);
+  const second = await tool('session_send', { ...target, message: 'second' });
+  assert.equal(second.threadId, first.threadId);
+  await settled(tool, session);
+  const restored = await tool('session_set_access', { ...session, expectedTurnId: second.turnId, sandbox: first.sandbox });
+  assert.equal(restored.sandbox, first.sandbox);
+  assert.equal((await tool('ui_snapshot', host)).managedSessions[0].sandbox, first.sandbox);
+  const third = await tool('session_send', { ...session, expectedTurnId: second.turnId, message: 'hold' });
+  assert.equal(third.threadId, first.threadId);
+  assert.ok((await raw('session_set_access', { ...change, expectedTurnId: third.turnId })).isError);
+  assert.equal(store.listSessions().length, 1);
+  const trace = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+  assert.equal(trace.filter(r => r.method === 'thread/start').length, 1);
+  assert.deepEqual(trace.filter(r => r.method === 'thread/resume').map(r => r.params.sandbox),
+    ['workspace-write', 'danger-full-access']);
+  assert.deepEqual(trace.filter(r => r.method === 'turn/start').map(r => r.params.sandboxPolicy.type),
+    ['dangerFullAccess', 'workspaceWrite', 'dangerFullAccess']);
+});
+
+test('access changes reject read-only sessions, Desktop attachments, pending questions and restricted installations', async t => {
+  const f = setup(t);
+  const { ids, workspace, env, root, bridge } = f;
+  const host = { hostConversationId: ids.hostConversationId };
+  Object.assign(env, { CODEX_SWARM_BIN: script('../test/mock-codex.mjs'), MOCK_TRACE: path.join(root, 'trace'),
+    CODEX_SWARM_WRITE_SANDBOX: 'workspace-write' });
+  await bridge.tick();
+  bridge.attach(ids);
+  const { tool, raw } = f.start();
+  const rejected = async (row, error) => {
+    const response = await raw('session_set_access', { ...host, threadId: row.threadId,
+      expectedTurnId: row.turnId || 'unknown', sandbox: 'danger-full-access' });
+    assert.ok(response.isError);
+    assert.match(response.structuredContent.error, error);
+  };
+  await rejected(ids, /Desktop/);
+  for (const [mode, message, sandbox, failure] of [
+    ['readonly', 'read', 'read-only', /write-capable/],
+    ['shared', 'write', 'workspace-write', /disabled/],
+    ['shared', 'async-ended', 'workspace-write', /pending questions/],
+  ]) {
+    const row = await tool('session_create', { ...host, workspace, message, mode });
+    const session = { ...host, threadId: row.threadId };
+    assert.equal((await settled(tool, session)).sandbox, sandbox);
+    await rejected(row, failure);
+    assert.equal((await tool('session_read', session)).sandbox, sandbox);
+  }
+});
+
+test('legacy background worktrees can resume with full access in place without migration or changing siblings', async t => {
+  const { tool, create, store, host, workspace, env } = await compatibilityFixture(t);
+  const { swarmId } = await create('legacy', { background: true });
+  const [one, two] = ['one', 'two'].map(name => {
+    const worker = { name, swarmId, threadId: randomUUID(), turnId: randomUUID(), mode: 'worktree',
+      model: 'gpt-6.3-astra', effort: 'xhigh', status: 'waiting', cwd: workspace, sandbox: 'workspace-write',
+      approvalPolicy: 'never', worktree: { repoRoot: workspace, worktreeRoot: workspace, workerCwd: workspace },
+      queuedMentions: [], lastActivity: new Date().toISOString() };
+    return store.saveWorker(swarmId, worker);
+  });
+  const args = { ...host, threadId: one.threadId, expectedTurnId: one.turnId };
+  const row = await tool('session_set_access', { ...args, sandbox: 'danger-full-access' });
+  assert.equal(row.board, 'native');
+  assert.equal(row.swarmId, swarmId);
+  assert.equal(row.turnId, one.turnId);
+  assert.equal(store.getWorker(swarmId, one.name).sandbox, 'danger-full-access');
+  assert.deepEqual(store.getWorker(swarmId, two.name), two);
+  assert.equal(store.listSessions().length, 0);
+  const next = await tool('session_send', { ...args, message: 'hold' });
+  assert.equal(next.threadId, one.threadId);
+  const trace = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+  assert.equal(trace.find(r => r.method === 'thread/resume').params.sandbox, 'danger-full-access');
+  assert.equal(trace.find(r => r.method === 'turn/start').params.sandboxPolicy.type, 'dangerFullAccess');
+  assert.ok(!trace.some(r => r.method === 'thread/start' || r.method === 'thread/fork'));
+});
+
+function usageFixture(t) {
+  const f = setup(t);
+  const start = Date.now() - 90000;
+  const turnId = randomUUID();
+  const threadId = f.ids.threadId;
+  const row = (ms, type, payload) => JSON.stringify({ type, timestamp: new Date(start + ms).toISOString(),
+    payload: { turn_id: turnId, ...payload } }) + '\n';
+  const usage = (ms, input, output, extra = {}) => row(ms, 'token_usage_record', { thread_id: threadId,
+    turn_token_usage: { input_tokens: input, output_tokens: output, reasoning_output_tokens: 3 }, ...extra });
+  const scanner = new SessionUsage(path.join(f.env.CODEX_HOME, 'sessions'));
+  const session = { threadId, turnId, status: 'working' };
+  const at = (ms, overrides = {}) => {
+    const card = { ...session, ...overrides };
+    scanner.decorate({ managedSessions: [card] }, start + ms);
+    return card.usage;
+  };
+  fs.appendFileSync(f.file, row(0, 'event_msg', { type: 'task_started' }));
+  return { ...f, at, usage, row, session, scanner };
+}
+
+test('TPS uses per-turn output deltas, expires samples, and freezes the completed average', t => {
+  const { at, file, usage, row } = usageFixture(t);
+  assert.equal(at(500), undefined);
+  const sample = usage(2000, 4000, 60);
+  fs.appendFileSync(file, sample + sample + usage(3000, 5000, 400, { thread_id: randomUUID() }) +
+    usage(3100, 6000, 1600, { turn_id: randomUUID() }) + usage(3400, 5500, 5) +
+    row(3700, 'event_msg', { type: 'token_count', info: { output_tokens: 12457 } }));
+  assert.deepEqual(at(4000), { inputTokens: 4000, outputTokens: 60, averageTps: 15, recentTps: 15 });
+  fs.appendFileSync(file, usage(30000, 8000, 210, {
+    thread_token_usage: { input_tokens: 123456789, output_tokens: 8131 },
+  }));
+  assert.equal(at(31000).recentTps, 7);
+  assert.equal(at(32000).recentTps, 5);
+  assert.equal(at(60000).recentTps, 0);
+  fs.appendFileSync(file, row(61000, 'event_msg', { type: 'task_complete', duration_ms: 60000 }));
+  const result = { inputTokens: 8000, outputTokens: 210, averageTps: 3.5, sessionInputTokens: 123456789, sessionOutputTokens: 8131 };
+  assert.deepEqual(at(62000, { status: 'waiting' }), result);
+  assert.deepEqual(at(150000, { status: 'ended' }), result);
+});
+
+test('usage respects partial records, turn boundaries, paginated files and aborts', t => {
+  const { at, file, usage, row, session } = usageFixture(t);
+  const nextPage = file.replace('.jsonl', '_' + randomUUID() + '.jsonl');
+  fs.copyFileSync(file, nextPage);
+  const first = usage(1000, 20, 10);
+  fs.appendFileSync(file, first.slice(0, -1));
+  assert.equal(at(1000), undefined);
+  fs.appendFileSync(file, '\n');
+  assert.equal(at(2000).recentTps, 5);
+  const turnId = randomUUID();
+  fs.appendFileSync(nextPage, row(3000, 'event_msg', { type: 'task_started', turn_id: turnId }) +
+    usage(4000, 30, 7, { turn_id: turnId }) +
+    row(5000, 'event_msg', { type: 'turn_aborted', turn_id: turnId }));
+  assert.deepEqual(at(10000, { ...session, turnId, status: 'cancelled' }),
+    { inputTokens: 30, outputTokens: 7, averageTps: 3.5 });
+  assert.equal(at(11000, { turnId: randomUUID() }), undefined);
+});
+
+test('missing, replaced and corrupt usage files cannot break a different session or leak rollout data', t => {
+  const { file, scanner, session, usage } = usageFixture(t);
+  fs.appendFileSync(file, usage(1000, 800, 50));
+  const other = { ...session, threadId: randomUUID() };
+  const badFile = file.replace(session.threadId, other.threadId);
+  const write = text => fs.writeFileSync(badFile, text.replaceAll(session.threadId, other.threadId));
+  write(fs.readFileSync(file, 'utf8') + '{"type":"token_usage_record","turn_id":"' + session.turnId + '"\n');
+  const data = { desktop: { sessions: [session, other] } };
+  scanner.decorate(data);
+  assert.equal(session.usage.outputTokens, 50);
+  assert.equal(other.usage, undefined);
+  assert.doesNotMatch(JSON.stringify(data), /base_instructions|private instructions|rollout-|offset|ino"/);
+  fs.renameSync(file, file + '.old');
+  fs.writeFileSync(file, fs.readFileSync(file + '.old'));
+  scanner.decorate(data);
+  assert.equal(session.usage, undefined);
+  fs.unlinkSync(file);
+  scanner.decorate(data, Date.now() + 11000);
+  assert.equal(session.usage, undefined);
+});
+
+test('turn usage survives cache eviction during a refresh and clears when the turn is absent', t => {
+  const { file, scanner, session, usage } = usageFixture(t);
+  fs.appendFileSync(file, usage(1000, 800, 50));
+  const card = () => ({ ...session, threadId: randomUUID() });
+  scanner.decorate({ managedSessions: [session, ...Array.from({ length: 255 }, card)] });
+  scanner.decorate({ managedSessions: [card(), session] });
+  assert.equal(session.usage.outputTokens, 50);
+  delete session.turnId;
+  scanner.decorate({ managedSessions: [session] });
+  assert.equal(session.usage, undefined);
+});
+
+test('MCP enriches Desktop and worker cards only for the current board scope', async t => {
+  const { file, usage, row, session, ids, bridge, start, env, store, workspace } = usageFixture(t);
+  fs.appendFileSync(file, usage(1000, 90, 35) + row(5000, 'event_msg', { type: 'task_complete', duration_ms: 5000 }));
+  const host = { hostConversationId: ids.hostConversationId };
+  const threadId = randomUUID();
+  fs.writeFileSync(file.replace(session.threadId, threadId), fs.readFileSync(file, 'utf8').replaceAll(session.threadId, threadId));
+  const swarm = store.createSwarm({ ...host, workspace, swarmId: randomUUID(), title: 'metrics' });
+  store.saveWorker(swarm.swarmId, { ...session, threadId, name: 'sample', status: 'waiting', cwd: workspace });
+  env.CODEX_SWARM_BIN = '/intentionally/no/codex';
+  await bridge.tick();
+  bridge.attach(ids);
+  const { tool } = start();
+  for (const method of ['open_board', 'ui_snapshot']) {
+    const snap = await tool(method, host);
+    assert.deepEqual(snap.desktop.sessions[0].usage, { inputTokens: 90, outputTokens: 35, averageTps: 7 });
+    assert.deepEqual(snap.managedSessions[0].usage, snap.desktop.sessions[0].usage);
+    assert.doesNotMatch(JSON.stringify(snap), /private instructions|rollout-/);
+  }
+  assert.ok((await tool('session_list', host)).sessions.every(s => !s.usage));
+  assert.ok(!(await tool('ui_snapshot', { hostConversationId: randomUUID() })).desktop);
+});
+
+test('panel speed preferences only affect new sessions and subsequent turns, including after restart', async t => {
+  const f = setup(t);
+  const { env, bridge, ids, workspace, root, start } = f;
+  env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_TRACE = path.join(root, 'trace');
+  const trace = () => fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+  const host = { hostConversationId: ids.hostConversationId };
+  await bridge.tick();
+  const first = start();
+  const { tool, raw } = first;
+  const original = await tool('session_create', { ...host, workspace, message: 'hold' });
+  const session = { ...host, threadId: original.threadId };
+  const snapshot = () => tool('ui_snapshot', host);
+  const initial = await snapshot();
+  const card = initial.managedSessions[0];
+  assert.equal(initial.newSessionSpeed.fast, true);
+  assert.equal(card.control.nextFast, true);
+  assert.equal((await tool('open_board', host)).newSessionSpeed, undefined);
+  assert.equal((await tool('session_read', session)).control.nextFast, undefined);
+  assert.ok((await raw('session_create', { ...host, workspace, message: 'hold', fast: true })).isError);
+  const setting = { action: 'defaultSpeed', token: initial.newSessionSpeed.token, fast: false };
+  const change = { ...session, action: 'speed', expectedTurnId: card.turnId, token: card.control.token, fast: false };
+  for (const args of [{ ...setting, token: card.control.token }, { ...change, token: setting.token },
+    { ...change, hostConversationId: randomUUID() }, { ...change, expectedTurnId: 'old' },
+    { ...change, fast: 'false' }, { ...change, fast: undefined }]) {
+    assert.ok((await raw('ui_session', args)).isError);
+  }
+  assert.equal((await tool('ui_session', setting)).appliesTo, 'newSessions');
+  assert.equal((await snapshot()).managedSessions[0].control.nextFast, true);
+  const before = trace().length;
+  assert.equal((await tool('ui_session', change)).appliesTo, 'nextTurn');
+  const row = (await snapshot()).managedSessions[0];
+  assert.equal(row.turnId, original.turnId);
+  assert.equal(row.control.speedPending, true);
+  assert.equal(row.control.nextFast, false);
+  assert.equal(trace().length, before);
+  // Keep the mock turn open until interrupted, even when the test process is busy.
+  await tool('session_steer', { ...session, expectedTurnId: card.turnId, message: 'hold' });
+  await tool('session_interrupt', { ...session, expectedTurnId: card.turnId });
+  await settled(tool, session);
+  const second = await tool('session_send', { ...session, message: 'done' });
+  assert.equal(second.threadId, original.threadId);
+  await settled(tool, session);
+  assert.ok((await raw('ui_session', change)).isError);
+  await tool('ui_session', { ...change, expectedTurnId: second.turnId, fast: true });
+  await tool('session_fork', { ...session, message: 'new fork' });
+  await first.close();
+  const restarted = start();
+  const board = await restarted.tool('ui_snapshot', host);
+  assert.equal(board.newSessionSpeed.fast, false);
+  assert.equal(board.managedSessions.find(s => s.threadId === session.threadId).control.nextFast, true);
+  assert.ok((await restarted.raw('ui_session', setting)).isError);
+  await restarted.tool('session_send', { ...session, message: 'hold' });
+  const events = trace();
+  assert.ok(!events.some(e => e.method?.includes('settings/update')));
+  assert.equal(events.find(e => e.method === 'turn/steer').params.serviceTier, undefined);
+  assert.equal(events.find(e => e.method === 'thread/start').params.serviceTier, undefined);
+  assert.equal(events.find(e => e.method === 'thread/fork').params.serviceTier, null);
+  assert.equal(events.find(e => e.method === 'thread/resume').params.serviceTier, 'priority');
+  assert.deepEqual(events.filter(e => e.method === 'turn/start').map(e => e.params.serviceTier),
+    [undefined, null, null, 'priority']);
+});
+
+test('standalone and Swarm speed settings are isolated and Desktop attachments stay read-only for speed', async t => {
+  const { tool, raw, host, bridge, ids, env, create, spawn } = await compatibilityFixture(t);
+  bridge.attach(ids);
+  const { swarmId } = await create('speed');
+  const { newSessionSpeed } = await tool('ui_snapshot');
+  await tool('ui_session', { action: 'defaultSpeed', token: newSessionSpeed.token, fast: false });
+  const worker = await spawn(swarmId, 'speed');
+  const data = await tool('ui_snapshot', { swarmId, ...host });
+  const desktop = data.desktop.sessions[0];
+  assert.equal(desktop.control.nextFast, undefined);
+  assert.ok((await raw('ui_session', { ...ids, action: 'speed', token: desktop.control.token, fast: true })).isError);
+  const card = data.managedSessions.find(s => s.threadId === worker.threadId);
+  assert.equal(card.control.nextFast, false);
+  await tool('ui_session', { ...host, action: 'speed', token: card.control.token,
+    threadId: card.threadId, expectedTurnId: card.turnId, fast: true });
+  await tool('worker_steer', { swarmId, name: 'speed', message: 'hold', interruptFirst: true });
+  const trace = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+  assert.equal(trace.find(e => e.method === 'thread/start').params.serviceTier, null);
+  assert.deepEqual(trace.filter(e => e.method === 'turn/start').map(e => e.params.serviceTier), [null, 'priority']);
+  assert.equal((await tool('ui_snapshot')).newSessionSpeed.fast, false);
+});
+
+test('unsupported models do not expose Fast switches', async t => {
+  const { env, start, root, bridge, workspace, ids } = setup(t);
+  env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_TRACE = path.join(root, 'trace');
+  env.MOCK_NO_FAST = '1';
+  await bridge.tick();
+  const { tool, raw } = start();
+  await tool('session_create', { hostConversationId: ids.hostConversationId, workspace, message: 'hold' });
+  const board = await tool('ui_snapshot');
+  assert.equal(board.newSessionSpeed, undefined);
+  const card = board.managedSessions[0];
+  assert.equal(card.control.nextFast, undefined);
+  assert.ok((await raw('ui_session', { action: 'speed', threadId: card.threadId, expectedTurnId: card.turnId,
+    token: card.control.token, fast: true })).isError);
+});
+
+const archiveItem = ({ threadId, turnId, control }) => ({ threadId, turnId, token: control.token });
+
+test('dashboard archive is scoped, atomic and reversible, without detaching sessions or changing worktrees', async t => {
+  const { tool, raw, host, workspace, initRepo, bridge, ids, append } = await compatibilityFixture(t);
+  initRepo();
+  const start = message => tool('session_create', { ...host, workspace, mode: 'worktree', message });
+  const [one, two] = await Promise.all([start('write'), start('hold')]);
+  await settled(tool, { ...host, threadId: one.threadId });
+  const snapshot = (archived = false) => tool('ui_snapshot', { ...host, archived });
+  const busy = (await snapshot()).managedSessions.find(s => s.threadId === two.threadId);
+  assert.ok(!busy.control.canArchive);
+  await tool('session_interrupt', { ...host, threadId: two.threadId, expectedTurnId: two.turnId });
+  await settled(tool, { ...host, threadId: two.threadId });
+  const rows = (await snapshot()).managedSessions;
+  assert.ok(rows.every(r => r.control.canArchive));
+  const items = rows.map(archiveItem);
+  const args = { ...host, items, archive: true };
+  for (const wrong of [{ hostConversationId: randomUUID() }, { items: [items[0], { ...items[1], token: 'stale' }] },
+    { items: [items[0], items[0]] }, { items: [items[0], { ...items[1], turnId: 'stale' }] }]) {
+    assert.ok((await raw('ui_archive', { ...args, ...wrong })).isError);
+    assert.equal((await snapshot()).archiveCount, 0);
+  }
+  assert.equal((await tool('ui_archive', args)).count, 2);
+  assert.equal((await snapshot()).managedSessions.length, 0);
+  assert.equal((await tool('ui_snapshot', {})).archiveCount, 2);
+  assert.equal((await tool('session_list', host)).sessions.length, 2);
+  assert.ok(fs.existsSync(path.join(one.workspace, 'mock.txt')));
+  const hidden = (await snapshot(true)).managedSessions;
+  assert.equal(hidden.length, 2);
+  assert.ok(hidden.every(r => r.control.archived));
+  await tool('ui_archive', { ...host, items: hidden.map(archiveItem), archive: false });
+  assert.equal((await snapshot()).sessionCount, 2);
+  await tool('ui_archive', args);
+  await tool('session_send', { ...host, threadId: one.threadId, message: 'hold' });
+  assert.deepEqual((await snapshot()).managedSessions.map(r => r.threadId), [one.threadId]);
+  assert.ok((await raw('ui_archive', { ...args, items: items.filter(i => i.threadId === one.threadId) })).isError);
+
+  const id = randomUUID();
+  append('task_started', id);
+  append('task_complete', id, 'done');
+  await bridge.attach(ids);
+  const desktop = (await snapshot()).desktop.sessions[0];
+  await tool('ui_archive', { ...host, archive: true, items: [archiveItem(desktop)] });
+  assert.equal((await snapshot()).desktop.sessions.length, 0);
+  assert.equal((await snapshot(true)).desktop.sessions.length, 1);
+  append('task_started', randomUUID());
+  await bridge.tick(async () => {});
+  assert.equal((await snapshot()).desktop.sessions[0].status, 'working');
+});
+
+test('archiving a native worker preserves the roster and board, and a corrupt preference cannot hide a card', async t => {
+  const { create, spawn, tool, host, dataDir, raw } = await compatibilityFixture(t);
+  const { swarmId } = await create('archive');
+  const { threadId } = await spawn(swarmId, 'task', 'ready');
+  await settled(tool, { ...host, threadId });
+  const view = () => tool('ui_snapshot', { swarmId, scopeFromSwarm: true });
+  const items = (await view()).managedSessions.map(archiveItem);
+  const args = { swarmId, scopeFromSwarm: true, items, archive: true };
+  await tool('ui_archive', args);
+  const snap = await view();
+  assert.equal(snap.workers[0].threadId, threadId);
+  assert.ok(snap.managedSessions[0].control.archived);
+  assert.ok((await tool('ui_session', { ...host, threadId, token: items[0].token, action: 'history' })).messages.length);
+  const file = path.join(dataDir, 'dashboard-archive.json');
+  fs.writeFileSync(file, 'damaged');
+  const recovered = await view();
+  assert.ok(recovered.archiveWarning && !recovered.managedSessions[0].control.archived);
+  assert.ok((await raw('ui_archive', args)).isError);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'damaged');
+});
+
+test('Codex Desktop uses the project cwd for the thread and the isolated checkout for execution and forks', async t => {
+  const f = setup(t);
+  f.initRepo();
+  const { env, workspace, ids, bridge } = f;
+  const host = { hostConversationId: ids.hostConversationId };
+  const projectId = randomUUID();
+  env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_APP_VERSION = 'Codex Desktop/0.180.0 (Mac OS)';
+  env.MOCK_TRACE = path.join(f.root, 'trace');
+  env.MOCK_PROJECTS = JSON.stringify({ first: { data: [{ id: projectId, roots: [{ path: workspace }] }] } });
+  await bridge.tick();
+  const { tool } = f.start();
+  const job = await tool('session_create', { ...host, workspace, mode: 'worktree', message: 'write' });
+  const session = { ...host, threadId: job.threadId };
+  await settled(tool, session);
+  assert.ok(fs.existsSync(path.join(job.workspace, 'mock.txt')));
+  assert.ok(!fs.existsSync(path.join(workspace, 'mock.txt')));
+  await tool('session_send', { ...session, message: 'continue' });
+  await settled(tool, session);
+  const fork = await tool('session_fork', { ...session, message: 'review' });
+  await settled(tool, { ...host, threadId: fork.threadId });
+  assert.equal(fork.projectId, projectId);
+  const requests = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const starts = requests.filter(r => ['thread/start', 'turn/start', 'thread/fork'].includes(r.method));
+  assert.equal(starts.length, 5);
+  assert.ok(starts[0].params.developerInstructions.includes(job.workspace));
+  for (const { method, params } of starts) {
+    assert.equal(params.cwd, workspace);
+    assert.deepEqual(params.runtimeWorkspaceRoots, [job.workspace]);
+    if (method !== 'thread/fork') assert.deepEqual(params.environments, [
+      { environmentId: 'local', cwd: job.workspace, runtimeWorkspaceRoots: [job.workspace] },
+    ]);
+  }
+});
+
+test('old daemon bridge keeps queued tasks, questions and pending mentions visible and rejects stale batches', async t => {
+  const { archivePage, changeArchive } = await import('../scripts/lib/dashboard-archive.mjs');
+  const { dataDir } = setup(t);
+  const row = { threadId: randomUUID(), turnId: randomUUID(), status: 'waiting', control: { token: randomUUID() } };
+  const snapshot = () => ({ managedSessions: [structuredClone(row)] });
+  const client = { dataDir, call: snapshot };
+  const archive = () => changeArchive(client, { items: [archiveItem(row)], archive: true });
+  const concurrent = await Promise.allSettled([archive(), archive()]);
+  assert.equal(concurrent.filter(r => r.status === 'fulfilled').length, 1);
+  const normal = snapshot();
+  archivePage(dataDir, normal, false);
+  assert.equal(normal.managedSessions.length, 0);
+  const view = snapshot();
+  archivePage(dataDir, view, true);
+  assert.ok(view.managedSessions[0].control.archived);
+  for (const update of [{ status: 'starting' }, { question: { kind: 'pending' } }, { dispatch: { phase: 'queued' } },
+    { control: { hasQueuedMentions: true } }, { control: { canInterrupt: true } }, { source: 'desktop', issue: 'unknown' }]) {
+    const next = snapshot();
+    Object.assign(next.managedSessions[0], update);
+    archivePage(dataDir, next, false);
+    assert.equal(next.archiveCount, 0);
+    assert.ok(!next.managedSessions[0].control.canArchive);
+  }
+});
+
+test('archive filters before pagination and a new turn returns to the active list', async t => {
+  const { dataDir, store, bridge } = setup(t);
+  const manager = new SessionManager({ store, bridge });
+  const rows = Array.from({ length: 42 }, () => ({ source: 'worker', board: 'none', status: 'waiting',
+    threadId: randomUUID(), turnId: randomUUID(), control: {} }));
+  fs.writeFileSync(path.join(dataDir, 'dashboard-archive.json'), JSON.stringify(
+    Object.fromEntries(rows.slice(0, 2).map(r => [r.threadId, r.turnId]))));
+  manager.collect = () => structuredClone(rows);
+  const page = (archived = false) => manager.dashboard(undefined, null, [], null, true, 1, true, archived);
+  assert.equal(page().sessionPages, 1);
+  assert.equal(page().managedSessions.length, 40);
+  assert.equal(page(true).managedSessions.length, 2);
+  rows[1].turnId = randomUUID();
+  assert.equal(page().sessionPages, 2);
+  assert.equal(page().managedSessions.length, 1);
+  assert.equal(page(true).managedSessions.length, 1);
+});
+
+test('servers without known local environment support always keep the worktree cwd', async () => {
+  const { sessionDirectories } = await import('../scripts/lib/session-project.mjs');
+  const worker = { cwd: '/tmp/checkout', projectWorkspace: '/tmp/project' };
+  for (const version of [null, 'other', 'codex-cli/0.179.0']) {
+    assert.deepEqual(sessionDirectories(worker, version), { cwd: worker.cwd });
+  }
 });

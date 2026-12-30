@@ -146,9 +146,10 @@ export async function checkDiscovery({ rpc, send }, efforts = ['xhigh', 'max', '
   const expected = [
     'swarm_create', 'worker_spawn', 'worker_wait', 'worker_steer', 'worker_fork', 'worker_result',
     'worker_cancel', 'worker_worktree', 'board_post', 'board_read', 'swarm_status', 'codex_review',
-    'open_board', 'ui_snapshot', 'ui_open_session', 'ui_worker_detail', 'ui_steer', 'ui_cancel', 'ui_post_board',
+    'open_board', 'ui_snapshot', 'ui_archive', 'ui_open_session', 'ui_worker_detail', 'ui_steer', 'ui_cancel', 'ui_post_board',
     'session_list', 'session_read', 'session_attach', 'session_detach', 'session_status', 'session_result', 'session_queue', 'session_question', 'session_answer',
-    'session_create', 'session_fork', 'session_steer', 'session_interrupt', 'session_history', 'ui_session',
+    'swarm_add_session', 'swarm_remove_session', 'session_worktree', 'session_send',
+    'session_create', 'session_set_access', 'session_fork', 'session_steer', 'session_interrupt', 'session_history', 'ui_session',
   ];
   assert.deepEqual(tools.map(t => t.name).sort(), expected.sort());
   for (const { name, inputSchema, _meta } of tools) {

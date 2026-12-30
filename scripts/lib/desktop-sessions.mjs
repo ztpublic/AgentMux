@@ -69,8 +69,20 @@ function* rollouts(root, depth = 0) {
   }
 }
 
+// One directory walk for the visible threads, newest pages first.
+export function rolloutFiles(ids, root = sessionsRoot()) {
+  const files = new Map();
+  for (const file of rollouts(root)) {
+    const id = rolloutId(file);
+    if (!ids.has(id)) continue;
+    if (!files.has(id)) files.set(id, []);
+    files.get(id).push(file);
+  }
+  return files;
+}
+
 // Commit only newline-terminated records. Byte offsets also handle a split UTF-8 character.
-function readRecords(file, cursor, visit, budget = Infinity) {
+export function readRecords(file, cursor, visit, budget = Infinity, accept) {
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
   try {
     const stat = fs.fstatSync(fd);
@@ -79,21 +91,22 @@ function readRecords(file, cursor, visit, budget = Infinity) {
     }
     cursor.ino = stat.ino;
     let position = cursor.offset;
+    if (position === stat.size) return;
     const block = Buffer.alloc(65536);
     let chunks = [];
     while (position < stat.size && budget > 0) {
       const n = fs.readSync(fd, block, 0, Math.min(stat.size - position, block.length), position);
       if (!n) break;
       let start = 0;
-      for (let i = 0; i < n; i++) {
-        if (block[i] !== 10) continue;
+      const bytesRead = block.subarray(0, n);
+      for (let i = bytesRead.indexOf(10); i !== -1; i = bytesRead.indexOf(10, start)) {
         const previous = cursor.offset;
         cursor.offset = position + i + 1;
         const bytes = block.subarray(start, i);
         const line = chunks.length ? Buffer.concat([...chunks, bytes]) : bytes;
         chunks = [];
         start = i + 1;
-        if (!line.length) continue;
+        if (!line.length || (accept && !accept(line))) continue;
         let row;
         try { row = JSON.parse(line.toString('utf8')); }
         catch {
@@ -133,10 +146,11 @@ function header(file) {
   return meta;
 }
 
-export function listSessions({ workspace, limit = 15 }, root = sessionsRoot()) {
+export function listSessions({ workspace, dirs, limit = 15 }, root = sessionsRoot()) {
   if (!path.isAbsolute(workspace) || !Number.isInteger(limit) || limit < 1 || limit > 50) {
     throw new Error('Specify an absolute workspace and a limit of 1–50');
   }
+  const paths = new Set(dirs ?? [path.resolve(workspace)]);
   const sessions = [];
   const seen = new Set();
   for (const file of rollouts(root)) {
@@ -145,7 +159,7 @@ export function listSessions({ workspace, limit = 15 }, root = sessionsRoot()) {
     let meta;
     try { meta = header(file); }
     catch { continue; }
-    if (!meta || seen.has(meta.threadId) || path.resolve(meta.workspace) !== path.resolve(workspace)) continue;
+    if (!meta || seen.has(meta.threadId) || !paths.has(path.resolve(meta.workspace))) continue;
     seen.add(meta.threadId);
     sessions.push({ ...meta, hasLocalRollout: true });
     if (sessions.length === limit) break;
@@ -168,7 +182,7 @@ function hasRollout(thread, root) {
 // fields explicitly needed by the bot. Its status is local to that server.
 export function desktopMetadata(threads, root = sessionsRoot()) {
   const sessions = threads.filter(t => t.originator === 'Codex Desktop' && uuid.test(t.id)).map(t => ({
-    title: t.name, threadId: t.id, workspace: t.cwd,
+    title: t.name, threadId: t.id, workspace: t.cwd, ...(t.projectId && { projectId: t.projectId }),
     createdAt: new Date(t.createdAt * 1000).toISOString(),
     updatedAt: new Date(t.updatedAt * 1000).toISOString(),
     hasLocalRollout: hasRollout(t, root),

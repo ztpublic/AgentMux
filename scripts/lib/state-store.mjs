@@ -82,8 +82,9 @@ export class StateStore {
     this.dataDir = path.resolve(dataDir);
     this.config = getConfig(config);
     this.index = path.join(this.dataDir, 'index.json');
+    this.registry = path.join(this.dataDir, 'sessions', 'index.json');
     this.conversations = path.join(this.dataDir, 'active-conversations.json');
-    for (const dir of ['', 'swarms', 'worktrees', 'locks']) mkdir(path.join(this.dataDir, dir));
+    for (const dir of ['', 'sessions', 'swarms', 'worktrees', 'locks']) mkdir(path.join(this.dataDir, dir));
   }
 
   sanitizeName(name) {
@@ -141,6 +142,7 @@ export class StateStore {
   }
 
   workerPath(id, name, file) {
+    if (id == null) return this.sessionPath(name, file);
     return this.swarmPath(id, 'workers', sanitizeName(name), file);
   }
 
@@ -149,7 +151,9 @@ export class StateStore {
     const { swarmId, title, goal, workspace, hostConversationId, status, createdAt, updatedAt, workerCount } = swarm;
     writeJson(this.swarmPath(swarmId, 'swarm.json'), swarm);
     const summary = { swarmId, title, goal, workspace, hostConversationId, status, createdAt, updatedAt, workerCount };
+    summary.background = !!swarm.background;
     if (swarm.sessionGroup) summary.sessionGroup = true;
+    if (swarm.relays?.length) summary.hasRelays = true;
     const rows = this.listSwarms().filter(row => row.swarmId !== swarmId);
     rows.unshift(summary);
     let closed = 0;
@@ -190,27 +194,102 @@ export class StateStore {
       (status == null || swarm.status === status));
   }
 
+  // A session has an identity even before thread/start returns. Its runtime,
+  // logs and checkout survive role changes. The small registry owns the
+  // optional (swarmId, name) binding, never a second copy of the runtime.
+  sessionPath(id, file) {
+    return path.join(this.dataDir, 'sessions', validateSwarmId(id), file);
+  }
+
+  getSession(sessionId, registry = readJson(this.registry, {})) {
+    if (!Object.hasOwn(registry, sessionId)) return null;
+    const state = readJson(this.sessionPath(sessionId, 'session.json'));
+    if (!state) throw new Error('Missing session state: ' + sessionId);
+    return { ...state, ...registry[sessionId], sessionId };
+  }
+
+  listSessions({ hostConversationId, swarmId } = {}) {
+    const registry = readJson(this.registry, {});
+    return Object.keys(registry).filter(id => {
+      const entry = registry[id];
+      return (hostConversationId === undefined || entry.hostConversationId === hostConversationId) &&
+        (swarmId === undefined || entry.swarmId === swarmId);
+    }).map(id => this.getSession(id, registry));
+  }
+
+  saveSession(session, { rebind = false, legacy } = {}) {
+    const { sessionId, hostConversationId, swarmId = null, name, ...state } = session;
+    const binding = { hostConversationId, swarmId, name: sanitizeName(name) };
+    return this.withLock('index', () => {
+      const registry = readJson(this.registry, {});
+      const old = registry[sessionId];
+      if (old && (old.hostConversationId !== hostConversationId ||
+          (!rebind && (old.swarmId !== swarmId || old.name !== name)))) throw new Error('Session membership changed');
+      const swarm = swarmId && this.getSwarm(swarmId);
+      if (swarmId && !swarm) throw new Error('Unknown swarm: ' + swarmId);
+      const updatedAt = now();
+      const changed = !old || old.swarmId !== swarmId || old.name !== name;
+      if (changed && swarm && this.getWorker(swarmId, name)) throw new Error('Worker already exists: @' + name);
+      mkdir(this.sessionPath(sessionId, ''));
+      if (legacy) {
+        for (const file of ['events.jsonl', 'output.log']) {
+          const source = this.workerPath(legacy.swarmId, legacy.name, file);
+          if (fs.existsSync(source)) fs.copyFileSync(source, this.sessionPath(sessionId, file));
+        }
+      }
+      writeJson(this.sessionPath(sessionId, 'session.json'), { ...state, updatedAt });
+      if (changed) {
+        registry[sessionId] = binding;
+        writeJson(this.registry, registry);
+      }
+      // Upgrade old worker maps only when the user explicitly changes a role.
+      if (legacy) {
+        const file = this.swarmPath(legacy.swarmId, 'workers.json');
+        const rows = readJson(file, {});
+        delete rows[legacy.name];
+        writeJson(file, rows);
+      }
+      const previous = old?.swarmId || legacy?.swarmId;
+      if (previous && previous !== swarmId) {
+        this.#saveSwarm({ ...this.getSwarm(previous), updatedAt, workerCount: Object.keys(this.getWorkers(previous)).length });
+      }
+      if (swarm) this.#saveSwarm({ ...swarm, updatedAt,
+        workerCount: changed ? Object.keys(this.getWorkers(swarmId)).length : swarm.workerCount });
+      return { ...session, ...binding, updatedAt };
+    });
+  }
+
   getWorkers(swarmId) {
-    return readJson(this.swarmPath(swarmId, 'workers.json'), {});
+    const legacy = readJson(this.swarmPath(swarmId, 'workers.json'), {});
+    const sessions = this.listSessions({ swarmId });
+    return { ...legacy, ...Object.fromEntries(sessions.map(s => [s.name, s])) };
   }
 
   getWorker(swarmId, name) {
-    const workers = this.getWorkers(swarmId);
     const key = sanitizeName(name);
-    return Object.hasOwn(workers, key) ? workers[key] : null;
+    const registry = readJson(this.registry, {});
+    const id = Object.keys(registry).find(id => registry[id].swarmId === swarmId && registry[id].name === key);
+    if (id) return this.getSession(id, registry);
+    const legacy = readJson(this.swarmPath(swarmId, 'workers.json'), {});
+    return Object.hasOwn(legacy, key) ? legacy[key] : null;
   }
 
   saveWorker(swarmId, worker) {
+    if (worker.sessionId) {
+      if (swarmId !== worker.swarmId) throw new Error('Session membership changed');
+      return this.saveSession(worker);
+    }
     const name = sanitizeName(worker.name);
     return this.withLock('index', () => {
       const swarm = this.getSwarm(swarmId);
       if (!swarm) throw new Error(`Unknown swarm: ${swarmId}`);
       const updatedAt = now();
       const record = { ...worker, name, updatedAt };
-      const workers = { ...this.getWorkers(swarmId), [name]: record };
+      const file = this.swarmPath(swarmId, 'workers.json');
+      const workers = { ...readJson(file, {}), [name]: record };
       mkdir(this.workerPath(swarmId, name, ''));
-      writeJson(this.swarmPath(swarmId, 'workers.json'), workers);
-      this.#saveSwarm({ ...swarm, updatedAt, workerCount: Object.keys(workers).length });
+      writeJson(file, workers);
+      this.#saveSwarm({ ...swarm, updatedAt, workerCount: Object.keys(this.getWorkers(swarmId)).length });
       return record;
     });
   }

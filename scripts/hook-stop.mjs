@@ -21,10 +21,15 @@ async function stop(payload) {
     const workers = Object.values(store.getWorkers(id)).filter(w => w.status === 'working' || w.status === 'starting');
     if (workers.length) running.push(`${id} (${workers.map(w => w.name).join(', ')})`);
   }
-  if (!running.length) return;
+  const independent = sidecarReady(store) ? [] : store.listSessions({ hostConversationId: conversation, swarmId: null })
+    .filter(s => ['starting', 'working'].includes(s.status));
+  if (!running.length && !independent.length) return;
   process.stdout.write(JSON.stringify({
     decision: 'continue',
-    reason: `Codex Swarm workers are still running in ${running.join(', ')}. Call worker_wait on codex-swarm_hub to collect their results (or worker_cancel to stop them) before finishing.`,
+    reason: independent.length
+      ? 'The Sidecar is offline. Check session_status and wait for running sessions before finishing.' +
+        (running.length ? ' Also use worker_wait for ' + running.join(', ') + '.' : '')
+      : `Codex Swarm workers are still running in ${running.join(', ')}. Call worker_wait on codex-swarm_hub to collect their results (or worker_cancel to stop them) before finishing.`,
   }));
 }
 

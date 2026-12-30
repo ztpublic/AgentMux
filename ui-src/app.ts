@@ -1,16 +1,16 @@
-import { sessionPanel, type Session } from './session-panel';
+import { accessLabel, sessionPanel, type Session } from './session-panel';
 import {
   App, applyDocumentTheme, applyHostStyleVariables, McpUiOpenLinkResultSchema,
   type McpUiHostContext,
 } from '@modelcontextprotocol/ext-apps/app-with-deps';
 import { mentionSpans } from '../scripts/lib/board.mjs';
 
-type Swarm = { swarmId: string; title: string; status: string; goal: string; workspace: string };
+type Swarm = { relays?: { name: string; threadId: string; role: string }[]; swarmId: string; title: string; status: string; goal: string; workspace: string };
 type Diff = {
   statText?: string; diffText?: string; untrackedFiles?: string[]; filesChanged?: number; truncated?: boolean;
 };
 type Worker = {
-  threadId?: string; turnId?: string; session?: Pick<Session, 'control' | 'question'>;
+  threadId?: string; turnId?: string; session?: Pick<Session, 'control' | 'question' | 'sandbox' | 'usage'>;
   name: string; status: string; role?: string; mode?: string; model?: string; effort?: string;
   currentStep?: string; lastActivity?: string; cwd?: string; error?: string; warning?: string;
   worktree?: { branchName: string; worktreeRoot: string } | null;
@@ -18,7 +18,7 @@ type Worker = {
   diffStat?: string; tokenUsage?: { total?: { totalTokens: number }; totalTokens?: number };
   handoff?: { status: string; summary: string };
 };
-type Message = { seq: number; from: string; time: string; text: string; kind: string };
+type Message = { meta?: { relayTo?: string[] }; seq: number; from: string; time: string; text: string; kind: string };
 type Edge = { from: string; to: string; count: number };
 type WorkerEvent = {
   time: string; method: string;
@@ -29,9 +29,11 @@ type WorkerEvent = {
 };
 type Snapshot = {
   hostConversationId?: string; scopeFromSwarm?: boolean;
+  archiveCount?: number; archiveWarning?: string;
+  newSessionSpeed?: { fast: boolean; token: string };
   desktop?: { sidecarReady: boolean; sessions: Session[] };
   managedSessions?: Session[];
-  sessionWarning?: string; sessionPage?: number; sessionPages?: number; sessionCount?: number;
+  projectOverview?: boolean; sessionWarning?: string; sessionPage?: number; sessionPages?: number; sessionCount?: number;
   swarms?: Swarm[]; swarm?: Swarm | null; workers?: Worker[]; board?: { messages: Message[] };
   graph?: { edges: Edge[] }; truncated?: boolean;
 };
@@ -141,8 +143,11 @@ function identity(w: Worker) {
 
 function labels(w: Worker) {
   const model = [w.model, w.effort].filter(Boolean).join(' · ');
+  const session = snapshot.managedSessions?.find(s => s.threadId === w.threadId);
+  const access = accessLabel(session?.sandbox);
   return `<div class="tags row">${w.mode ? `<span class="tag ${w.mode === 'worktree' ? 'violet' : 'cyan'}">${html(w.mode)}</span>` : ''}
-    ${model ? `<span class="tag">${html(model)}</span>` : ''}</div>`;
+    ${access ? `<span class="tag">${access}</span>` : ''}
+    ${model ? `<span class="tag">${html(model)}</span>` : ''}${session ? speedSwitch(session) : ''}</div>`;
 }
 
 function gitInfo(w: Worker) {
@@ -181,6 +186,7 @@ function card(w: Worker) {
       </div></div>` : ''}
     <div class="row footer">
       <span class="row small" title="${tokens(w).toLocaleString()} tokens">${icon('tokens')}${number.format(tokens(w))}</span>
+      ${archiveAction(session)}
       ${actionButton('inspect', 'Inspect', w.name, 'inspect')}
       ${question ? '' : actionButton('guide', 'Steer', w.name)}
       ${running(w) ? actionButton('cancel', 'Cancel', w.name, 'danger') : ''}
@@ -197,14 +203,22 @@ function blank(title: string, hint: string) {
 
 function overview(swarm: Swarm, total: number) {
   update('goal', `<h1>${html(swarm.goal || swarm.title)}</h1>
-    <div class="row">${icon('folder')}<code class="truncate" title="${html(swarm.workspace)}">${html(swarm.workspace)}</code></div>`);
+    <div class="row">${icon('folder')}<code class="truncate" title="${html(swarm.workspace)}">${html(swarm.workspace)}</code></div>
+    ${swarm.relays?.length ? '<p class="small">Bot relay only · ' + html(swarm.relays.map(r => '@' + r.name).join(', ')) + '</p>' : ''}`);
   update('stats', metric('Working', workers.filter(running).length, 'pulse', 'info')
     + metric('Waiting', workers.filter(w => w.status === 'waiting' && !done(w)).length, 'clock', 'warning')
     + metric('Done', workers.filter(done).length, 'check', 'success')
     + metric('Tokens', number.format(total), 'tokens', 'violet'));
-  el('worker-count').textContent = String(workers.length);
-  update('cards', workers.map(card).join('') ||
-    blank('No workers yet', 'Workers appear here when the coordinator starts them with <code>worker_spawn</code>.'));
+  const hidden = new Set(snapshot.managedSessions?.filter(s => s.control?.archived).map(s => s.threadId));
+  const cards = workers.filter(w => !w.threadId || !hidden.has(w.threadId));
+  el('worker-count').textContent = String(cards.length);
+  update('worker-archive-tools', el('desktop').hidden ? archiveControls() : '');
+  update('cards', cards.map(card).join('') ||
+    (workers.length ? blank('All workers archived', 'Restore a card from Archived or start a new turn.') : blank('No workers yet', 'Start a worker or add an idle session to this swarm.')));
+}
+
+function participants(): Worker[] {
+  return [...workers, ...(snapshot.swarm?.relays ?? []).map(r => ({ ...r, status: 'relay' }))];
 }
 
 function renderMessage(msg: Message) {
@@ -212,7 +226,7 @@ function renderMessage(msg: Message) {
   const stamp = Number.isNaN(+time) ? '' : time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   let text = '';
   let cursor = 0;
-  for (const { start, end } of mentionSpans(msg.text, workers)) {
+  for (const { start, end } of mentionSpans(msg.text, participants())) {
     text += html(msg.text.slice(cursor, start)) + '<mark>' + html(msg.text.slice(start, end)) + '</mark>';
     cursor = end;
   }
@@ -220,7 +234,9 @@ function renderMessage(msg: Message) {
   return `<article class="message">${avatar(msg.from)}
     <div class="body"><div class="row"><strong class="truncate">${html(msg.from)}</strong>
     <span class="tag ${tone(msg.kind)}">${html(msg.kind)}</span>
-    <time title="${html(msg.time)}">${stamp} · #${html(msg.seq)}</time></div><p>${text}</p></div></article>`;
+    <time title="${html(msg.time)}">${stamp} · #${html(msg.seq)}</time></div><p>${text}</p>
+      ${msg.meta?.relayTo?.length ? '<p class="small">Bot relay needed · ' + html(msg.meta.relayTo.map(name => '@' + name).join(', ')) + '</p>' : ''}
+    </div></article>`;
 }
 
 function board() {
@@ -402,7 +418,8 @@ function highlight(name: string) {
 
 function graph() {
   const edges = snapshot.graph?.edges ?? [];
-  const n = workers.length;
+  const members = participants();
+  const n = members.length;
   const box = el('topology');
   const radius = Math.max(108, n * 21, Math.min(230, (Math.min(box.clientWidth, box.clientHeight) - 140) / 2));
   const width = radius * 2 + 144, height = radius * 2 + 116;
@@ -414,7 +431,7 @@ function graph() {
     <use href="#hub" x="-13" y="-32" width="26" height="26"/>
     <text y="9" fill="var(--text)" font-weight="650">Gemini</text>
     <text y="23" fill="var(--muted)" font-size="11">Coordinator</text></g>`;
-  workers.forEach((w, index) => {
+  members.forEach((w, index) => {
     const angle = 2 * Math.PI * index / n - (n === 2 ? 0 : Math.PI / 2 - Math.PI / n);
     const point = { x: center.x + radius * Math.cos(angle), y: center.y + radius * Math.sin(angle) };
     points.set(w.name, point);
@@ -427,8 +444,9 @@ function graph() {
       <path d="M0 0L10 5L0 10Z" fill="var(--blue)"/></marker></defs>
     ${spokes}${edges.map(edge => arrow(edge, points)).join('')}${nodes}</svg>`);
   el('edge-count').textContent = `${edges.reduce((sum, edge) => sum + edge.count, 0)} mentions`;
-  const w = workers.find(w => w.name === graphSelection);
-  update('legend', w ? `<strong class="truncate">${html(w.name)}</strong>${badge(w)}${actionButton('inspect', 'Inspect', w.name)}`
+  const w = members.find(w => w.name === graphSelection);
+  update('legend', w?.status === 'relay' ? `<strong class="truncate">@${html(w.name)}</strong> Bot relay · No automatic delivery`
+    : w ? `<strong class="truncate">${html(w.name)}</strong>${badge(w)}${actionButton('inspect', 'Inspect', w.name)}`
     : '<span>Arrows point to mentioned workers. Thicker lines show more mentions.</span>');
   highlight(graphSelection);
 }
@@ -469,6 +487,173 @@ async function openSession(threadId: string) {
   }
 }
 
+const archiveLimit = 100;
+let archived = false;
+let selecting = false;
+let archiving = false;
+const selection = new Map<string, string>();
+
+function clearSelection() {
+  selecting = false;
+  selection.clear();
+}
+
+function archiveCandidates() {
+  return sessionRows().filter(s => s.control?.canArchive && s.control.token && s.turnId &&
+    !!s.control.archived === archived);
+}
+
+function archiveControls() {
+  const rows = archiveCandidates();
+  for (const [id, turn] of selection) {
+    if (!rows.some(s => s.threadId === id && s.turnId === turn)) selection.delete(id);
+  }
+  const count = snapshot.archiveCount ?? 0;
+  const verb = archived ? 'Restore' : 'Archive';
+  if (selecting && !rows.length) clearSelection();
+  if (selecting) return `<div class="archive-actions row">
+    <button data-batch="all">${selection.size === Math.min(rows.length, archiveLimit) ? 'Clear' : rows.length > archiveLimit ? 'Select first 100' : 'Select all'}</button>
+    <button data-batch="apply" class="primary" ${!selection.size || archiving ? 'disabled' : ''}>${verb} (${selection.size})</button>
+    <button data-batch="cancel">Cancel</button></div>`;
+  return `<div class="archive-actions row">
+    ${rows.length ? '<button data-batch="select">Select</button>' : ''}
+    ${count || archived ? `<button data-batch="view">${icon(archived ? 'restore' : 'archive')}${archived ? 'Back to sessions' : 'Archived (' + count + ')'}</button>` : ''}
+  </div>`;
+}
+
+function archiveAction(s?: Session) {
+  if (!s?.control?.canArchive || !s.control.token || !s.turnId) return '';
+  const checked = selection.get(s.threadId) === s.turnId;
+  const action = selecting ? checked ? 'Selected' : 'Select' : archived ? 'Restore' : 'Archive';
+  const hint = selecting ? action : archived ? 'Restore to the dashboard' : 'Hide from this dashboard until the next turn. Keep chat, worktree and notifications.';
+  return `<button class="archive-action" type="button" data-archive="${html(s.threadId)}" data-key="archive-${html(s.threadId)}"
+    title="${hint}" aria-label="${action} ${html(s.title || s.name)}" ${selecting ? `aria-pressed="${checked}"` : ''} ${archiving ? 'disabled' : ''}>
+    ${selecting ? '<i aria-hidden="true">' + (checked ? '✓' : '') + '</i>' : icon(archived ? 'restore' : 'archive')}${action}</button>`;
+}
+
+async function saveArchive(rows: Session[]) {
+  if (archiving || !rows.length) return;
+  const archive = !archived;
+  const items = rows.map(s => ({ threadId: s.threadId, turnId: s.turnId, token: s.control?.token }));
+  archiving = true;
+  render();
+  try {
+    const result = await call<{ count: number }>('ui_archive', {
+      swarmId: swarmId || undefined, hostConversationId, scopeFromSwarm, sessionPage, archive, items,
+    });
+    notify(`${archive ? 'Archived' : 'Restored'} ${result.count} session${result.count === 1 ? '' : 's'}.`);
+    clearSelection();
+    if (!archive && result.count === snapshot.archiveCount) { archived = false; sessionPage = 0; }
+  } catch (error) { notify(errorText(error), true); }
+  finally {
+    archiving = false;
+    ++revision;
+    void refresh();
+  }
+}
+
+function archiveClick(target: HTMLElement) {
+  if (archiving) return;
+  const rows = archiveCandidates();
+  const action = target.dataset.batch;
+  if (action === 'view') {
+    clearSelection();
+    archived = !archived;
+    sessionPage = 0;
+    main.scrollTop = 0;
+    ++revision;
+    return void refresh();
+  }
+  if (action === 'select') selecting = true;
+  else if (action === 'cancel') clearSelection();
+  else if (action === 'all') {
+    const clear = selection.size === Math.min(rows.length, archiveLimit);
+    selection.clear();
+    if (!clear) for (const s of rows.slice(0, archiveLimit)) selection.set(s.threadId, s.turnId!);
+  } else if (action === 'apply') {
+    return void saveArchive(rows.filter(s => selection.get(s.threadId) === s.turnId));
+  } else {
+    const s = rows.find(row => row.threadId === target.dataset.archive);
+    if (!s) return;
+    if (!selecting) return void saveArchive([s]);
+    if (!selection.delete(s.threadId)) {
+      if (selection.size >= archiveLimit) return notify('Select up to 100 sessions at a time.', true);
+      selection.set(s.threadId, s.turnId!);
+    }
+  }
+  render();
+}
+
+const savingSpeed = new Set<string>();
+
+function speedSwitch(session?: Session) {
+  if (session?.source === 'desktop') {
+    return '<span class="desktop-speed" title="Change speed in Codex Desktop">Speed in Desktop</span>';
+  }
+  const fast = session ? session.control?.nextFast : snapshot.newSessionSpeed?.fast;
+  if (fast == null) return '';
+  const id = session?.threadId ?? '';
+  const saving = savingSpeed.has(id);
+  const pending = session?.control?.speedPending;
+  const scope = session ? 'from the next turn of this session' : 'for new plugin sessions across all bots';
+  const hint = 'Use ' + (fast ? 'Standard' : 'Fast') + ' ' + scope + '. Fast uses more credits.';
+  const disabled = session && (!session.turnId || session.status === 'starting');
+  return `<button type="button" role="switch" class="speed" data-speed="${html(id)}" data-key="speed-${html(id)}"
+    aria-label="Fast ${scope}" aria-checked="${fast}" aria-busy="${saving}" ${disabled ? 'disabled' : ''}
+    title="${disabled ? 'Wait for this turn to start.' : hint}">
+    ${pending ? '<span>Next</span>' : ''}${icon('bolt')}${fast ? 'Fast' : 'Standard'}<i aria-hidden="true"></i></button>`;
+}
+
+async function changeSpeed(threadId: string) {
+  if (savingSpeed.has(threadId)) return;
+  const session = threadId ? snapshot.managedSessions?.find(s => s.threadId === threadId) : undefined;
+  const item = threadId ? session?.control : snapshot.newSessionSpeed;
+  const fast = threadId ? session?.control?.nextFast : snapshot.newSessionSpeed?.fast;
+  if (!item?.token || fast == null) return;
+  const args = session ? { action: 'speed', threadId, expectedTurnId: session.turnId, hostConversationId }
+    : { action: 'defaultSpeed' };
+  savingSpeed.add(threadId);
+  render();
+  try {
+    await call('ui_session', { ...args, token: item.token, fast: !fast });
+    ++revision;
+    const label = fast ? 'Standard' : 'Fast';
+    notify(session ? label + ' starting next turn.' : label + ' for new sessions across all bots.');
+  } catch (error) {
+    notify(errorText(error), true);
+  } finally {
+    savingSpeed.delete(threadId);
+    await refresh();
+  }
+}
+
+function sessionRate(s: Session) {
+  const usage = s.usage;
+  const live = usage ? usage.recentTps != null : s.status === 'working';
+  const label = live ? 'TPS' : 'Avg TPS';
+  const rate = usage?.recentTps ?? usage?.averageTps;
+  const value = rate?.toFixed(1) ?? '—';
+  const details = usage ? [
+    ...(live ? [['Last 30 seconds', value + ' TPS']] : []),
+    ['Turn average', usage.averageTps.toFixed(1) + ' TPS'],
+    ['Turn input', usage.inputTokens.toLocaleString()],
+    ['Turn output', usage.outputTokens.toLocaleString()],
+    ...(usage.sessionInputTokens != null && usage.sessionOutputTokens != null ? [
+      ['Session input', usage.sessionInputTokens.toLocaleString()],
+      ['Session output', usage.sessionOutputTokens.toLocaleString()],
+    ] : []),
+  ] : [];
+  const description = usage ? details.map(pair => pair.join(' ')).join(', ') : 'Turn usage unavailable';
+  return `<div class="session-rate" tabindex="0" role="group" data-key="rate-${html(s.threadId)}"
+      aria-label="${html(description)}">
+    <div class="row">${icon('tokens')}${label}</div>
+    <strong>${html(value)}</strong>
+    <div class="rate-detail" aria-hidden="true">${details.length
+      ? details.map(([title, text]) => `<span>${title}</span><b>${html(text)}</b>`).join('')
+      : '<span>Turn usage unavailable</span>'}</div>
+  </div>`;
+}
+
 function sessionTiming(s: Session, state: string) {
   const started = Date.parse(s.runStartedAt || '');
   const ended = Date.parse(s.runEndedAt || '');
@@ -479,6 +664,7 @@ function sessionTiming(s: Session, state: string) {
     month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
   }) : '—';
   return `<div><div class="row">${icon('clock')}Run time</div><time${live ? ' data-start="' + started + '"' : ''}>${duration}</time></div>
+      ${sessionRate(s)}
       <div><div class="row">${icon('pulse')}Last active</div><time title="${html(s.lastActivity)}">${html(lastText)}</time></div>`;
 }
 
@@ -486,6 +672,7 @@ function desktopCard(s: Session, online: boolean) {
   const c = s.control;
   const plugin = s.source === 'worker' || c?.owner === 'plugin';
   const state = online || plugin ? s.status : 'unknown';
+  const live = state === 'working' || state === 'starting';
   const route = plugin ? 'Plugin' : c?.owner === 'desktop' ? 'Codex Desktop' : s.allowQueue ? 'Desktop · Queue enabled' : 'Desktop · Read only';
   const openLabel = c?.canOpen ? 'Open in Codex Desktop' : 'View conversation';
   const title = s.title || s.threadId;
@@ -498,7 +685,10 @@ function desktopCard(s: Session, online: boolean) {
         title="${openLabel} · ${html(title)}" aria-label="${openLabel} · ${html(title)}">
         <span class="truncate">${html(title)}</span>${icon(c?.canOpen ? 'open' : 'chat')}</button></h3>
       <p class="small">${s.parentThreadId ? 'Subagent · ' : ''}${route}
-        · <code title="${html(s.threadId)}">${html(s.threadId.slice(-8))}</code></p></div>
+        ${accessLabel(s.sandbox) ? ' · ' + accessLabel(s.sandbox) : ''}
+        ${s.board === 'native' ? ' · Swarm' : ''}
+        ${s.board === 'relay' ? ' · @' + html(s.name) + ' · Bot relay' : ''}
+        · <code title="${html(s.threadId)}">${html(s.threadId.slice(-8))}</code> ${speedSwitch(s)}</p></div>
       <span class="badge ${state === 'working' ? 'info' : state === 'unknown' ? 'warning' : ''}">
         <i class="dot ${live ? 'pulse' : ''}"></i>${html(state)}</span></div>
     <div class="task-summary"><span class="small">Latest task</span>
@@ -510,6 +700,7 @@ function desktopCard(s: Session, online: boolean) {
       ${sessionTiming(s, state)}
     </div>
     <div class="session-actions row">
+      ${archiveAction(s)}
       <button type="button" class="chat-button" data-chat data-key="chat-${html(s.threadId)}" ${c?.token ? '' : 'disabled'}>
         ${icon('chat')}${s.question?.answerIn === 'antigravity' ? 'View question' : c?.canSteer ? 'Chat & steer' : 'Conversation'}</button>
       ${c?.canInterrupt ? '<button type="button" data-stop class="danger">Interrupt</button>' : ''}
@@ -518,14 +709,15 @@ function desktopCard(s: Session, online: boolean) {
 
 function desktopSessions() {
   // Selected workers keep their original card, including the new chat
-  // action. Only attached and independent sessions need a separate grid.
+  // action. Background workers from other boards share the project grid.
   const roster = new Set(workers.map(w => w.threadId));
-  const desktop = { sessions: sessionRows().filter(s => !roster.has(s.threadId)),
+  const desktop = { sessions: sessionRows().filter(s => archived ? s.control?.archived : !roster.has(s.threadId) && !s.control?.archived),
     sidecarReady: snapshot.desktop?.sidecarReady ?? true };
   const warning = el('session-warning');
-  warning.textContent = snapshot.sessionWarning || '';
-  warning.hidden = !snapshot.sessionWarning || tab !== 'overview';
-  const show = tab === 'overview' && !!desktop.sessions.length;
+  warning.textContent = snapshot.sessionWarning || snapshot.archiveWarning || '';
+  warning.hidden = !warning.textContent || tab !== 'overview';
+  const show = tab === 'overview' && (!!desktop.sessions.length || archived ||
+    !!snapshot.archiveCount && !snapshot.swarm || (snapshot.sessionPages ?? 1) > 1);
   el('desktop').hidden = !show;
   if (!show) {
     if (!desktop?.sessions.length) update('desktop', '');
@@ -534,9 +726,10 @@ function desktopSessions() {
   // Group by full path. Different checkouts may share the same folder name.
   const groups = new Map<string, Session[]>();
   for (const session of desktop.sessions) {
-    const group = groups.get(session.workspace) ?? [];
+    const project = session.projectWorkspace || session.workspace;
+    const group = groups.get(project) ?? [];
     group.push(session);
-    groups.set(session.workspace, group);
+    groups.set(project, group);
   }
   const sections = Array.from(groups, ([path, sessions]) => {
     const folder = path.split('/').filter(Boolean).at(-1) || path;
@@ -551,9 +744,10 @@ function desktopSessions() {
     <button data-page="${sessionPage - 1}" ${!sessionPage ? 'disabled' : ''}>Previous</button>
     <span class="small">Page ${sessionPage + 1} of ${pages}</span>
     <button data-page="${sessionPage + 1}" ${sessionPage + 1 >= pages ? 'disabled' : ''}>Next</button></div>` : '';
-  update('desktop', `<div class="section-title row"><h2>Sessions</h2><span>${snapshot.sessionCount ?? desktop.sessions.length}</span>
+  update('desktop', `<div class="section-title row"><h2>${archived ? 'Archived' : 'Sessions'}</h2><span>${archived ? snapshot.archiveCount : snapshot.sessionCount ?? desktop.sessions.length}</span>
     <span>${hostConversationId ? 'This bot' : 'All bots'}</span>
-    <span>${!snapshot.desktop ? 'Plugin' : desktop.sidecarReady ? 'Watching' : 'Sidecar offline'}</span></div>${pager}${sections.join('')}`);
+    ${snapshot.desktop && !desktop.sidecarReady ? '<span>Sidecar offline</span>' : ''}${archiveControls()}</div>${pager}
+    ${sections.join('') || blank(archived ? 'No archived sessions' : 'No active cards', archived ? 'New turns return to Sessions automatically.' : 'Open Archived to restore sessions.')}`);
   updateTimers();
 }
 
@@ -561,12 +755,16 @@ function render() {
   const swarm = snapshot.swarm;
   const choices = [...(snapshot.swarms ?? [])];
   if (swarm && !choices.some(item => item.swarmId === swarm.swarmId)) choices.unshift(swarm);
-  update('swarm', choices.map(item =>
+  const projectOption = snapshot.projectOverview ? '<option value="">Project sessions</option>' : '';
+  update('swarm', projectOption + choices.map(item =>
     `<option value="${html(item.swarmId)}">${html(item.title)}${item.status === 'closed' ? ' · Closed' : ''}</option>`
   ).join('') || '<option value="">No swarms</option>');
   selector.value = swarmId;
   selector.disabled = !choices.length;
-  selector.hidden = el('usage').hidden = !choices.length && !!sessionRows().length;
+  selector.hidden = !choices.length && !!sessionRows().length;
+  el('new-speed').hidden = snapshot.newSessionSpeed?.fast == null;
+  update('new-speed', snapshot.newSessionSpeed ? '<span>New sessions</span>' + speedSwitch() : '');
+  el('usage').hidden = !swarm;
   selector.title = swarm?.title || 'Select swarm';
   const total = workers.reduce((sum, w) => sum + tokens(w), 0);
   el('count').textContent = number.format(total);
@@ -584,12 +782,14 @@ function render() {
   desktopSessions();
   chat.sync(sessionRows());
   el('empty').hidden = (!!swarm && !noWorkers) || !el('desktop').hidden;
-  for (const pane of all('main > section:not(#empty)')) pane.hidden = !swarm || pane.id !== tab || noWorkers;
+  for (const pane of all('main > section:not(#empty)')) pane.hidden = !swarm || pane.id !== tab || noWorkers || (archived && tab === 'overview');
   if (!swarm || noWorkers) {
     const overview = tab === 'overview' && !swarm;
     el('empty').querySelector('h2')!.textContent = overview ? 'No sessions yet' : !swarm ? 'No swarm selected' : 'No workers yet';
     el('empty').querySelector('p')!.textContent = overview
       ? `Sessions attached by ${hostConversationId ? 'this bot' : 'any bot'} appear here automatically. You can also start a swarm with /codex-swarm.`
+      : !swarm && choices.length
+      ? 'Choose a Swarm from the menu above to view its board, workers and graph.'
       : !swarm
       ? 'Start a swarm with /codex-swarm in an Antigravity conversation. This view refreshes automatically.'
       : 'Workers appear here as soon as the coordinator starts them.';
@@ -690,7 +890,7 @@ async function refresh() {
   const generation = revision;
   try {
     const data = await call<Snapshot>('ui_snapshot', {
-      swarmId: swarmId || undefined, hostConversationId, scopeFromSwarm, sessionPage,
+      swarmId: swarmId || undefined, hostConversationId, scopeFromSwarm, sessionPage, ...(archived && { archived }),
     });
     if (generation !== revision) return;
     if (scopeFromSwarm && data.hostConversationId) {
@@ -730,9 +930,10 @@ async function perform(name: string, payload: Record<string, unknown>, feedback:
   busy = true;
   controls();
   try {
-    await call(name, { swarmId: id, ...payload });
+    const result = await call<{ relayTo?: string[] }>(name, { swarmId: id, ...payload });
     if (id !== swarmId) return;
     if (name === 'ui_post_board') {
+      if (result.relayTo?.length) feedback += ' · Bot relay needed for ' + result.relayTo.map(n => '@' + n).join(', ');
       messageBox.value = '';
       firstFeed = true;
       filter.value = '';
@@ -749,7 +950,11 @@ async function perform(name: string, payload: Record<string, unknown>, feedback:
 }
 
 selector.onchange = () => {
+  archived = false;
+  clearSelection();
   ++revision;
+  if (!selector.value) tab = 'overview';
+  sessionPage = 0;
   resetSwarm(selector.value);
   render();
   void refresh();
@@ -779,9 +984,11 @@ el('steer').onsubmit = event => {
 
 el('desktop').addEventListener('click', event => {
   const target = event.target as Element;
+  if (target.closest('.session-rate, [data-speed], [data-archive], [data-batch]')) return;
   const page = target.closest<HTMLButtonElement>('[data-page]')?.dataset.page;
   if (page !== undefined) {
     ++revision;
+    clearSelection();
     sessionPage = Number(page);
     main.scrollTop = 0;
     void refresh();
@@ -802,6 +1009,8 @@ el('desktop').addEventListener('click', event => {
 document.addEventListener('click', event => {
   const target = (event.target as Element).closest<HTMLElement>('button, [data-node]');
   if (!target) return;
+  if (target.dataset.archive || target.dataset.batch) return archiveClick(target);
+  if (target.dataset.speed !== undefined) return void changeSpeed(target.dataset.speed);
   const { action, name = selected, tab: next, view: subview, node, file } = target.dataset;
   if (next) switchTab(next);
   if (subview) {
@@ -858,6 +1067,8 @@ function applyContext(context?: McpUiHostContext) {
 app.ontoolinput = ({ arguments: args }) => {
   ++revision;
   entryReceived = true;
+  archived = false;
+  clearSelection();
   sessionPage = 0;
   const nextHost = typeof args?.hostConversationId === 'string' ? args.hostConversationId : undefined;
   const nextSwarm = typeof args?.swarmId === 'string' ? args.swarmId : '';

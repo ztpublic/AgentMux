@@ -84,6 +84,21 @@ section:not(#overview) { height: 100%; display: flex; flex-direction: column; ga
 .badge, .tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 550; padding: 3px 8px; line-height: 1.45; border-radius: 6px; white-space: nowrap; background: var(--shade, var(--subtle)); color: var(--tone, var(--muted)) }
 .badge { border-radius: 20px; flex: none; text-transform: capitalize }
 #live { margin-left: auto }
+#new-speed { margin-left: auto; flex-shrink: 0; font-size: 12px; color: var(--muted); gap: 7px }
+#new-speed:not([hidden]) + #live { margin-left: 0 }
+.speed { border: 1px solid var(--border); border-radius: 14px; padding: 3px 7px; gap: 4px;
+  background: var(--subtle); font-size: 11px; color: var(--muted); vertical-align: middle }
+.speed .icon { width: 13px; height: 13px }
+.speed i { display: flex; width: 21px; height: 12px; padding: 2px; border-radius: 7px; background: var(--quiet); margin-left: 2px }
+.speed i::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--bg) }
+.speed[aria-checked=true] { color: var(--blue); background: var(--info); border-color: transparent }
+.speed[aria-checked=true] .icon { fill: currentColor }
+.speed[aria-checked=true] i { justify-content: flex-end; background: var(--blue) }
+.speed:hover:enabled { border-color: currentColor }
+.speed[aria-busy=true] { cursor: progress; opacity: .65 }
+.speed span { font-weight: 450 }
+.desktop-speed { white-space: nowrap; font-size: 11px; color: var(--quiet) }
+.session-card :is(.speed, .desktop-speed) { margin: 3px 0 0 4px }
 .info { --tone: var(--blue); --shade: var(--info) }
 .success { --tone: var(--green); --shade: var(--success) }
 .warning { --tone: var(--amber); --shade: var(--warning) }
@@ -111,8 +126,16 @@ section:not(#overview) { height: 100%; display: flex; flex-direction: column; ga
 .worker-session .icon { width: 13px; height: 13px }
 .worker-session button { margin-left: auto; padding: 5px 8px }
 .worker-session time { color: var(--text) }
-#desktop .section-title { flex-wrap: wrap }
-#desktop .section-title span:last-child { margin-left: auto }
+#desktop .section-title, #overview .section-title, .archive-actions { flex-wrap: wrap }
+#worker-archive-tools, .archive-actions { margin-left: auto }
+.archive-actions { gap: 6px; justify-content: flex-end }
+.archive-actions button { padding: 4px 9px }
+.archive-actions .icon, .archive-action .icon { width: 14px; height: 14px }
+.archive-action { color: var(--muted); border-color: transparent; background: transparent }
+.session-actions .archive-action { padding-inline: 4px; margin-right: auto }
+.archive-action i { display: inline-grid; place-items: center; font: bold 11px/1 sans-serif; width: 14px; height: 14px; border: 1px solid currentColor; border-radius: 4px }
+.archive-action[aria-pressed=true] { color: var(--blue); background: var(--info) }
+.card:has(.archive-action[aria-pressed=true]) { border-color: var(--blue) }
 .workspace-group { margin-top: 20px }
 .workspace-heading { gap: 7px; color: var(--muted) }
 .workspace-heading strong { color: var(--text); max-width: 60%; flex-shrink: 0 }
@@ -129,6 +152,15 @@ section:not(#overview) { height: 100%; display: flex; flex-direction: column; ga
 .session-card .footer { align-items: flex-start; justify-content: space-between; gap: 10px }
 .session-card .footer .row { color: var(--muted); gap: 4px; font-size: 11.5px }
 .session-card .footer .icon { width: 13px; height: 13px }
+.session-rate { position: relative; cursor: help; white-space: nowrap; border-radius: 4px }
+.session-rate strong { font-size: 13px; font-weight: 600; color: var(--blue) }
+.session-rate:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px }
+.rate-detail { display: none; position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
+  z-index: 2; grid-template-columns: auto auto; gap: 4px 16px; padding: 10px 12px; background: var(--bg);
+  color: var(--muted); border: 1px solid var(--border); border-radius: 9px; box-shadow: 0 4px 18px #14254720;
+  font-size: 12px; line-height: 1.5; text-align: left; pointer-events: none }
+.rate-detail b { text-align: right; color: var(--text); font-weight: 550 }
+.session-rate:is(:hover, :focus-visible) .rate-detail { display: grid }
 .session-card time { color: var(--text); font-size: 12px; font-weight: 500 }
 #cards, .card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 308px), 1fr)); gap: 14px; margin: 12px 0 5px }
 .card { background: var(--bg); border: 1px solid var(--border); border-radius: 13px; padding: 16px; display: flex; flex-direction: column; min-width: 0; gap: 12px; box-shadow: 0 2px 4px #14254706 }
@@ -200,6 +232,7 @@ dialog .row { justify-content: flex-end }
 #session-dialog { padding: 0; width: 680px; max-width: calc(100vw - 16px); height: min(810px, 94dvh); max-height: 96dvh }
 #session-dialog[open] { display: flex; flex-direction: column }
 .chat-head, .chat-bottom, #chat-questions { padding: 14px; flex: none }
+#session-checkout { overflow-wrap: anywhere; user-select: text; margin-top: 4px }
 .chat-head { border-bottom: 1px solid var(--border) }
 #chat-close { font-size: 20px; padding: 0 8px; border: none }
 #chat-feed, #chat-questions { overflow: auto; overscroll-behavior: contain }
@@ -232,6 +265,12 @@ dialog .row { justify-content: flex-end }
 #legend { color: var(--muted); font-size: 12px; flex-wrap: wrap }
 #legend button { margin-left: auto }
 
+@media (max-width: 760px) {
+  .top:has(#new-speed:not([hidden])) { flex-wrap: wrap }
+  #new-speed:not([hidden]) { order: 2 }
+  #new-speed:not([hidden]) + #live { margin-left: auto }
+  .top:has(#new-speed:not([hidden])) #swarm { order: 1; flex-basis: 100px; max-width: none }
+}
 @media (max-width: 640px) {
   .top { gap: 9px; padding-top: 11px; flex-wrap: wrap }
   #swarm { order: 1; flex-basis: 100%; max-width: 100%; padding: 6px 8px }
@@ -247,6 +286,7 @@ dialog .row { justify-content: flex-end }
   .subnav span { display: none }
 }
 @media (max-width: 440px) {
+  .top:has(#new-speed:not([hidden])) #swarm { flex-basis: 100% }
   #usage { font-size: 11px }
   .brand { font-size: 14px; gap: 6px }
   .metric .icon { display: none }

@@ -1,6 +1,9 @@
+import { markArchived } from './dashboard-archive.mjs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { projectWorkspace } from './session-project.mjs';
 import { checkId, isAnswer, taskSummary } from './desktop-sessions.mjs';
+import { sanitizeName } from './state-store.mjs';
 import { requireSidecar } from './session-bridge.mjs';
 
 const busy = w => ['starting', 'working'].includes(w.status);
@@ -22,7 +25,13 @@ export class SessionManager {
     this.bridge.questions.manager = this;
   }
 
-  *workers(hostConversationId, swarms = this.c.store.listSwarms({ hostConversationId })) {
+  *workers(hostConversationId, swarms = this.c.store.listSwarms({ hostConversationId }), independent = true) {
+    if (independent) {
+      for (const worker of this.c.store.listSessions({ hostConversationId, swarmId: null })) {
+        if (!worker.threadId || worker.killed || worker.worktreeRemoved) continue;
+        yield { worker, threadId: worker.threadId, hostConversationId: worker.hostConversationId };
+      }
+    }
     for (const swarm of swarms) {
       if (swarm.status === 'closed') continue;
       for (const worker of Object.values(this.c.store.getWorkers(swarm.swarmId))) {
@@ -30,6 +39,17 @@ export class SessionManager {
         yield { worker, swarm, threadId: worker.threadId, hostConversationId: swarm.hostConversationId };
       }
     }
+  }
+
+  // Expand a project query only to known execution directories. Filter on
+  // the server before pagination and keep exact cwd lookup available.
+  projectPaths(hostConversationId) {
+    const paths = new Map();
+    for (const { worker } of this.workers(hostConversationId)) {
+      const project = projectWorkspace(worker);
+      if (project && worker.cwd && worker.cwd !== project) paths.set(path.resolve(worker.cwd), project);
+    }
+    return paths;
   }
 
   resolve({ threadId, hostConversationId }, ui = false) {
@@ -46,7 +66,7 @@ export class SessionManager {
   // attachment or swarm without giving the global pane a bot routing ID.
   token(entry, scope) {
     const key = JSON.stringify([scope, entry.hostConversationId, entry.threadId,
-      entry.swarm?.swarmId ?? entry.watch.bindingId ?? entry.watch.ino]);
+      entry.worker?.membershipId ?? entry.swarm?.swarmId ?? entry.worker?.sessionId ?? entry.watch?.bindingId ?? entry.watch?.ino]);
     if (!this.tokens.has(key)) this.tokens.set(key, randomUUID());
     return this.tokens.get(key);
   }
@@ -63,6 +83,16 @@ export class SessionManager {
     return { client: this.c.client, turnId: worker.turnId, run };
   }
 
+  #relays(hostConversationId) {
+    const relays = new Map();
+    for (const row of this.c.store.listSwarms({ hostConversationId, status: 'active' })) {
+      if (!row.hasRelays) continue;
+      const { swarmId, relays: members } = this.c.store.getSwarm(row.swarmId);
+      for (const member of members ?? []) relays.set(member.threadId, { ...member, swarmId });
+    }
+    return relays;
+  }
+
   describe(entry, base, options = {}) {
     const { watch, worker, swarm, threadId } = entry;
     const live = this.handle(entry);
@@ -73,25 +103,40 @@ export class SessionManager {
     const canSend = watch ? watch.allowQueue && !watch.issue && this.bridge.ready() &&
       !this.bridge.runner.runs.has(threadId) && terminal(watch.dispatch)
       : !active;
-    const item = watch ? { ...base, source: 'desktop' } : {
-      threadId, source: 'worker', title: worker.sessionTitle || '@' + worker.name + ' · ' + swarm.title,
-      swarmId: swarm.swarmId, name: worker.name, workspace: worker.cwd, status: worker.status,
+    if (watch && !base) base = this.bridge.status(entry).sessions.find(s => s.threadId === threadId);
+    const item = watch ? { ...base, projectWorkspace: base.workspace, source: 'desktop' } : {
+      threadId, source: 'worker', title: worker.sessionTitle || (swarm ? '@' + worker.name + ' · ' + swarm.title : worker.name),
+      name: worker.name, workspace: worker.cwd, projectWorkspace: projectWorkspace(worker),
+      ...(worker.projectId && { projectId: worker.projectId }), status: worker.status, mode: worker.mode, sandbox: worker.sandbox,
       turnId: worker.turnId, lastActivity: worker.lastActivity, runStartedAt: worker.startedAt,
       runEndedAt: worker.completedAt, issue: worker.error || undefined,
       ...(options.app && { taskSummary: taskSummary(worker.lastBrief || worker.brief) }),
     };
+    const native = swarm && !swarm.sessionGroup;
+    const relay = !native && (options.relays || this.#relays(entry.hostConversationId)).get(threadId);
+    if (native) item.swarmId = swarm.swarmId;
+    if (relay) Object.assign(item, { swarmId: relay.swarmId, name: relay.name });
+    item.board = native ? 'native' : relay ? 'relay' : 'none';
+    item.supportsBoardTools = !!worker && (worker.boardTools ?? (!!native && !worker.forkThreadId));
     const question = this.bridge.questions.list(entry.hostConversationId).find(q => q.threadId === threadId);
     const prompt = question || (watch ? this.bridge.questions.describe(watch) : this.bridge.questions.workerView(worker));
     if (prompt) item.question = prompt;
     else delete item.question;
     item.control = { owner, canSend: !!canSend && !prompt, canSteer: control && !prompt, canInterrupt: control,
       canOpen: !!watch && !this.bridge.runner.active.has(threadId) };
-    if (options.app) item.control.token = this.token(entry, options.scope);
+    if (worker?.queuedMentions?.length) item.control.hasQueuedMentions = true;
+    if (options.app) {
+      item.control.token = this.token(entry, options.scope);
+      if (worker && this.c.speed?.supports(worker.model)) {
+        item.control.nextFast = worker.fast ?? worker.lastFast ?? this.c.speed.inherited;
+        item.control.speedPending = active && worker.fast != null && worker.fast !== worker.lastFast;
+      }
+    }
     return item;
   }
 
-  collect(hostConversationId, desktop, app = false, swarms) {
-    const options = { scope: hostConversationId, app };
+  collect(hostConversationId, desktop, app = false, swarms, independent = true) {
+    const options = { scope: hostConversationId, app, relays: independent ? this.#relays(hostConversationId) : new Map() };
     const watches = desktop?.length ? this.bridge.read().watches : {};
     const sessions = [];
     for (const s of desktop || []) {
@@ -99,26 +144,27 @@ export class SessionManager {
       if (!watch || (hostConversationId !== undefined && watch.hostConversationId !== hostConversationId)) continue;
       sessions.push(this.describe({ watch, threadId: s.threadId, hostConversationId: watch.hostConversationId }, s, options));
     }
-    for (const entry of this.workers(hostConversationId, swarms)) sessions.push(this.describe(entry, null, options));
+    for (const entry of this.workers(hostConversationId, swarms, independent)) sessions.push(this.describe(entry, null, options));
     return sessions.sort((a, b) => (Date.parse(b.lastActivity) || 0) - (Date.parse(a.lastActivity) || 0));
   }
 
-  // Keep the selected roster available on every page. Other regular swarms
+  // Keep the selected roster available on every page. Other foreground swarms
   // already have a selector and can contain years of worker history.
-  dashboard(hostConversationId, swarm, groups, desktop, app, page) {
+  dashboard(hostConversationId, swarm, groups, desktop, app, page, includeIndependent, archived = false) {
     const visible = swarm ? [swarm, ...groups] : groups;
-    const rows = this.collect(hostConversationId, desktop?.sessions, app, visible);
+    const rows = this.collect(hostConversationId, desktop?.sessions, app, visible, includeIndependent);
+    const archive = markArchived(this.c.store.dataDir, rows);
     const roster = [], independent = [];
     for (const row of rows) {
-      if (swarm && row.swarmId === swarm.swarmId) roster.push(row);
-      else independent.push(row);
+      if (swarm && row.board === 'native' && row.swarmId === swarm.swarmId) roster.push(row);
+      else if (!!row.control.archived === archived) independent.push(row);
     }
     const limit = 40;
     const sessionPages = Math.max(1, Math.ceil(independent.length / limit));
     const sessionPage = Math.min(page, sessionPages - 1);
     const slice = independent.slice(sessionPage * limit, (sessionPage + 1) * limit);
     if (desktop) desktop.sessions = slice.filter(s => s.source === 'desktop');
-    return { desktop, managedSessions: [...roster, ...slice.filter(s => s.source === 'worker')],
+    return { ...archive, desktop, managedSessions: [...roster, ...slice.filter(s => s.source === 'worker')],
       sessionPage, sessionPages, sessionCount: independent.length };
   }
 
@@ -129,8 +175,12 @@ export class SessionManager {
   }
 
   list({ hostConversationId, workspace, searchTerm, limit = 15, cursor }) {
+    if (workspace !== undefined) {
+      if (!path.isAbsolute(workspace)) throw new Error('Specify an absolute workspace');
+      workspace = path.resolve(workspace);
+    }
     const all = this.status({ hostConversationId }).sessions.filter(s =>
-      (!workspace || path.resolve(s.workspace) === path.resolve(workspace)) &&
+      (!workspace || [s.workspace, s.projectWorkspace].some(dir => dir && path.resolve(dir) === workspace)) &&
       (!searchTerm || s.title.toLowerCase().includes(searchTerm.toLowerCase())));
     const start = cursor ? all.findIndex(s => s.threadId === cursor) + 1 : 0;
     if (cursor && !start) throw new Error('Session cursor expired. Restart the list.');
@@ -139,7 +189,7 @@ export class SessionManager {
   }
 
   async create(args, fork = false) {
-    const { hostConversationId, message, mode = 'readonly', model, effort } = args;
+    const { hostConversationId, message, mode = fork ? 'readonly' : 'worktree', model, effort } = args;
     requireSidecar(this.c.store, hostConversationId);
     messageText(message);
     const source = fork ? this.resolve(args) : null;
@@ -148,22 +198,115 @@ export class SessionManager {
     if (!workspace || !path.isAbsolute(workspace)) throw new Error('An absolute workspace is required.');
     const name = args.name || 'session-' + randomUUID().slice(0, 8);
     const title = args.title?.trim().slice(0, 120) || taskSummary(message) || name;
-    let swarm;
-    if (args.swarmId) {
-      swarm = this.c.store.getSwarm(args.swarmId);
-      if (!swarm || swarm.hostConversationId !== hostConversationId || swarm.status === 'closed') {
-        throw new Error('No matching active swarm in this conversation.');
+    const swarm = args.swarmId ? this.#swarm(args) : null;
+    const boardTools = !source || this.describe(source).supportsBoardTools;
+    if (swarm && !boardTools) {
+      throw new Error('This fork cannot inherit Board tools. Fork without swarmId, then use swarm_add_session for relay mode.');
+    }
+    const roleChanged = !!(boardTools && source?.swarm && !source.swarm.sessionGroup);
+    const result = await this.c.startSession({ ...args, name, workspace, model, effort, mode, boardTools, keepSession: true, roleChanged,
+      projectWorkspace: source?.worker ? projectWorkspace(source.worker) : undefined,
+      brief: message, sessionTitle: title, forkThreadId: source?.threadId }, swarm);
+    return this.describe(this.resolve({ threadId: result.threadId, hostConversationId }));
+  }
+
+  #swarm({ swarmId, hostConversationId }) {
+    const swarm = this.c.store.getSwarm(swarmId);
+    if (!swarm || swarm.sessionGroup || swarm.hostConversationId !== hostConversationId || swarm.status !== 'active') {
+      throw new Error('No matching active swarm in this conversation.');
+    }
+    return swarm;
+  }
+
+  dropRelay({ threadId, hostConversationId }) {
+    const member = this.#relays(hostConversationId).get(threadId);
+    if (!member) return;
+    const { swarmId } = member;
+    const { relays } = this.c.store.getSwarm(swarmId);
+    this.c.store.updateSwarm(swarmId, { relays: relays.filter(r => r.threadId !== threadId) });
+  }
+
+  #assertIdle(w) {
+    if (busy(w) || this.c.threads.has(w.threadId) || this.pending.has(w.threadId) || w.asyncQuestion ||
+        this.bridge.questions.blocking(w.threadId) || w.queuedMentions?.length || this.c.worktreeOperations.has(w.cwd) ||
+        [...this.c.waiters].some(wait => wait.swarmId === w.swarmId && wait.names.includes(w.name))) {
+      throw new Error('Wait for the current turn, pending questions, mentions and operations before changing membership or access.');
+    }
+  }
+
+  // Store the setting synchronously under the same idle guard as membership.
+  // The controller applies it to the original thread on the next turn/start.
+  setAccess(args) {
+    checkId(args.hostConversationId, 'Antigravity conversation');
+    const { worker } = this.resolve(args);
+    if (!worker) throw new Error('Manage Desktop attachment permissions in Codex Desktop.');
+    if (!args.expectedTurnId || args.expectedTurnId !== worker.turnId) throw changed();
+    this.#assertIdle(worker);
+    if (worker.status !== 'waiting' || !['shared', 'worktree'].includes(worker.mode) ||
+        !['workspace-write', 'danger-full-access'].includes(worker.sandbox)) {
+      throw new Error('Select a waiting, write-capable plugin session.');
+    }
+    const { sandbox } = args;
+    if (!['workspace-write', 'danger-full-access'].includes(sandbox)) throw new Error('Invalid write sandbox.');
+    if (sandbox === 'danger-full-access' && this.c.config.defaultWriteSandbox !== sandbox) {
+      throw new Error('Full access is disabled by CODEX_SWARM_WRITE_SANDBOX.');
+    }
+    if (sandbox !== worker.sandbox) {
+      this.c.store.saveWorker(worker.swarmId, { ...worker, sandbox });
+      this.c.loaded.delete(worker.threadId);
+    }
+    return { ...this.describe(this.resolve(args)), appliesTo: 'nextTurn' };
+  }
+
+  #bind(w, hostConversationId, swarmId, name, role) {
+    const session = { ...w, projectWorkspace: projectWorkspace(w), sessionId: w.sessionId || randomUUID(), hostConversationId, swarmId, name,
+      homeName: w.homeName || w.name, sessionTitle: w.sessionTitle || '@' + w.name, role, roleChanged: true,
+      membershipId: randomUUID(), keepSession: true, boardTools: w.boardTools ?? !w.forkThreadId, lastReadSeq: 0, queuedMentions: [] };
+    this.c.store.saveSession(session, { rebind: true, legacy: w.sessionId ? undefined : w });
+  }
+
+  // Joining is metadata only. No implicit turn, resume, copy, queue grant or
+  // Desktop ownership change. External participants require coordinator relay.
+  membership(args, join) {
+    const { hostConversationId, threadId, swarmId } = args;
+    checkId(hostConversationId, 'Antigravity conversation');
+    const entry = this.resolve(args);
+    const swarm = this.#swarm(args);
+    const current = this.describe(entry);
+    if (args.expectedTurnId && current.turnId !== args.expectedTurnId) throw changed();
+    const { worker } = entry;
+    if (join) {
+      const name = sanitizeName(args.name || worker?.name || 'session-' + threadId.slice(-8));
+      if (current.swarmId === swarmId && current.name === name) return current;
+      if (current.swarmId) throw new Error('Session already has a Swarm role. Remove it first.');
+      if (this.c.store.getWorker(swarmId, name) || swarm.relays?.some(r => r.name === name)) {
+        throw new Error('Worker already exists: @' + name);
+      }
+      if (current.supportsBoardTools) {
+        this.#assertIdle(worker);
+        this.#bind(worker, hostConversationId, swarmId, name, args.role || 'worker');
+      } else {
+        const relay = { name, threadId, role: args.role || 'participant', board: 'relay' };
+        this.c.store.updateSwarm(swarmId, { relays: [...(swarm.relays ?? []), relay] });
       }
     } else {
-      // A private group supplies the existing worker lifecycle without changing
-      // the bot's selected swarm or requiring a swarm in the public API.
-      swarm = this.c.store.listSwarms({ hostConversationId, status: 'active' })
-        .find(s => s.sessionGroup && s.workspace === path.resolve(workspace));
-      swarm ??= this.c.swarmCreate({ title: 'Sessions', workspace, hostConversationId, sessionGroup: true, background: true });
+      if (current.swarmId !== swarmId) throw new Error('Session does not belong to this swarm.');
+      if (current.board === 'relay') this.dropRelay(args);
+      else {
+        this.#assertIdle(worker);
+        this.#bind(worker, hostConversationId, null, worker.homeName || worker.name, 'session');
+      }
     }
-    const result = await this.c.workerSpawn({ swarmId: swarm.swarmId, workspace, name, mode, model, effort,
-      brief: message, sessionTitle: title, forkThreadId: source?.threadId });
-    return this.describe(this.resolve({ threadId: result.threadId, hostConversationId }));
+    return this.describe(this.resolve(args));
+  }
+
+  release(swarm) {
+    // Standalone sessions loaned to this group survive close. Original
+    // worker_spawn records stay in the closed roster for historical review.
+    const sessions = this.c.store.listSessions({ swarmId: swarm.swarmId })
+      .filter(w => w.keepSession && w.threadId && !w.killed && !w.worktreeRemoved);
+    for (const w of sessions) this.#assertIdle(w);
+    for (const w of sessions) this.#bind(w, swarm.hostConversationId, null, w.homeName || w.name, 'session');
   }
 
   result(args) {
@@ -171,7 +314,8 @@ export class SessionManager {
     if (!worker) return this.bridge.result(args);
     if (args.turnId && args.turnId !== worker.turnId) throw new Error('Requested turn is not the latest worker turn.');
     return { threadId: worker.threadId, turnId: worker.turnId, status: worker.status,
-      finalMessage: worker.finalMessage || worker.handoff?.summary || '' };
+      finalMessage: worker.finalMessage || worker.handoff?.summary || '',
+      ...(worker.handoff && { handoff: worker.handoff }), ...(worker.diffStat && { diffStat: worker.diffStat }) };
   }
 
   async send(args, entry = this.resolve(args)) {
@@ -186,7 +330,7 @@ export class SessionManager {
     if (worker.asyncQuestion || isAnswer(args.message)) throw new Error('Use session_question and session_answer for questions.');
     if (busy(worker) || this.c.threads.has(threadId)) throw new Error('Turn active. Use session_steer to insert a message.');
     if (args.autoResume === false) throw new Error('Queue-only mode is available for Desktop attachments.');
-    return this.c.resumeSessionWorker(worker, args.message, args.requestId);
+    return this.c.resumeSession(worker, args.message, args.requestId);
   }
 
   async answerAsync(args, input) {
@@ -247,8 +391,8 @@ export class SessionManager {
           });
         } else {
           const current = handle.run.worker;
-          if (current.asyncQuestion?.questionId === questionId && this.c.store.getWorker(worker.swarmId, worker.name)
-              ?.asyncQuestion?.questionId === questionId) {
+          if (current.asyncQuestion?.questionId === questionId && (worker.sessionId ? this.c.store.getSession(worker.sessionId) :
+              this.c.store.getWorker(worker.swarmId, worker.name))?.asyncQuestion?.questionId === questionId) {
             delete current.asyncQuestion.submitted;
             this.c.store.saveWorker(worker.swarmId, current);
           }
@@ -332,6 +476,8 @@ export class SessionManager {
   }
 
   async ui(args) {
+    if (args.action === 'defaultSpeed') return this.c.speed.setDefault(args);
+    if (!args.threadId) throw new Error('Select a session first.');
     const entry = this.resolve(args, true);
     if (!args.token || args.token !== this.token(entry, args.hostConversationId)) throw changed();
     const scoped = { ...args, hostConversationId: entry.hostConversationId };
@@ -339,6 +485,20 @@ export class SessionManager {
     if (args.action === 'question') return this.bridge.questions.get(scoped);
     if (args.action === 'answer') return this.bridge.questions.answer(scoped);
     if (((entry.watch || entry.worker).turnId ?? null) !== (args.expectedTurnId ?? null)) throw changed();
+    if (args.action === 'speed') {
+      if (!entry.worker) throw new Error('Manage attachment speed in Codex Desktop.');
+      const { fast, threadId } = args;
+      if (typeof fast !== 'boolean' || !this.c.speed.supports(entry.worker.model)) {
+        throw new Error('Select a supported session speed.');
+      }
+      // Persist the preference synchronously, including on the in-memory worker
+      // that will later checkpoint this turn. Never send a live settings RPC.
+      const worker = this.c.threads.get(threadId)?.worker ?? entry.worker;
+      if (!args.expectedTurnId || worker.turnId !== args.expectedTurnId || worker.status === 'starting') throw changed();
+      const saved = this.c.store.saveWorker(worker.swarmId, { ...worker, fast });
+      Object.assign(worker, { fast, updatedAt: saved.updatedAt });
+      return { threadId, fast, appliesTo: 'nextTurn' };
+    }
     if (args.action === 'send') return this.send(scoped, entry);
     if (args.action === 'steer' || args.action === 'interrupt') return this.control(args.action, scoped, entry);
     throw new Error('Unknown session action.');

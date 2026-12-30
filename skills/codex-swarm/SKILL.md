@@ -23,6 +23,8 @@ Call via `call_mcp_tool` with `ServerName: "codex-swarm_hub"`:
 | ToolName | Purpose & Key Arguments |
 |---|---|
 | `swarm_create` | Start a swarm: `{ title, goal, workspace, hostConversationId }` (pass your Conversation ID so hooks bind cleanly to this session). |
+| `swarm_add_session` | Reuse a managed session with `{ swarmId, hostConversationId, threadId, name, expectedTurnId }`. A native role supports Board tools. Relay participants require explicit authorized forwarding by the coordinator. Check `relayTo` and `relays` and exclude them from `worker_wait`. |
+| `swarm_remove_session` | Remove an idle session's role using `{ swarmId, hostConversationId, threadId }` and keep the same thread available. |
 | `open_board` | Open the live **Codex Swarm** side pane for this conversation with `{ swarmId, hostConversationId }`. |
 | `worker_spawn` | Launch a non-blocking Codex worker: `{ swarmId, name, role, brief, owns, mustNotTouch, doneCriteria, verification, effort: "xhigh"\|"max"\|"ultra", mode: "readonly"\|"worktree"\|"shared", forkFrom?, allowSubagents? }`. |
 | `worker_wait` | Block reactively until `waitFor: "any"\|"all"` workers finish, hit a blocker, or mention `@coordinator`: `{ swarmId, workers?, waitFor?, timeoutSeconds?, boardSince? }`. |
