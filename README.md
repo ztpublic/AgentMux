@@ -15,6 +15,8 @@ An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a
 
 ## Architecture
 
+Compare [the original Swarm workflow](assets/architecture-before.svg) with [the session workflow](assets/architecture-after.svg). Follow the first two rows from Antigravity to Codex, then read the last row from right to left to see how results reach the coordinator.
+
 ```text
 Antigravity (Gemini Coordinator)
  ├── /codex-bot, /codex-swarm, /codex-delegate, /codex-review (skills/*/SKILL.md)
