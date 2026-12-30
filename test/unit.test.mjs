@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate as tick, setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
 import { atomicWrite, getConfig, resolveDataDir, sandboxToTurnPolicy, validateModelAndEffort } from '../scripts/lib/config.mjs';
 import { StateStore, sanitizeName } from '../scripts/lib/state-store.mjs';
 import { buildMentionGraph, formatMessagesForWorker, parseMentions } from '../scripts/lib/board.mjs';
@@ -913,6 +915,72 @@ test('closing a second swarm leaves the first running swarm visible to conversat
     await tool('swarm_status', { swarmId: first.swarmId, close: true });
     assert.deepEqual(Object.keys(json(path.join(dataDir, 'active-conversations.json'))), ['other']);
   }));
+
+test('session panel keeps earlier pages across scroll events and polls, then resumes live updates at the bottom', async () => {
+  const { code } = transformSync(read(new URL('../ui-src/session-panel.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
+  const element = () => ({
+    children: [], classList: { toggle() {} },
+    get childElementCount() { return this.children.length; },
+    replaceChildren(list) { this.children = list?.children ?? []; },
+    append(...items) { this.children.push(...items); },
+    prepend(list) { this.children.unshift(...list.children); },
+  });
+  const nodes = new Map();
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  const document = { getElementById: get, createElement: element, createDocumentFragment: element };
+  get('session-dialog').showModal = () => {};
+  const feed = get('chat-feed'), messages = get('chat-messages'), older = get('chat-older');
+  feed.clientHeight = 400;
+  let top = 0;
+  Object.defineProperty(feed, 'scrollTop', {
+    get: () => top, set: value => { top = Math.max(0, Math.min(value, feed.scrollHeight - feed.clientHeight)); },
+  });
+  Object.defineProperty(feed, 'scrollHeight', { get: () => Math.max(feed.clientHeight, messages.childElementCount * 100) });
+  const module = {};
+  let now = 10000;
+  runInNewContext(code, { module, document, Date: { now: () => now } });
+  const row = { workspace: '/repo', threadId: 'thread', control: { token: 'session' } };
+  const requests = [];
+  const page = (text, nextCursor = null) => ({ messages: text.map(text => ({ role: 'user', text })), nextCursor });
+  const pages = { latest: page(['now'], 'second'), second: page(['recent'], 'third'),
+    third: page(['a', 'b', 'c', 'd', 'e'], 'fourth'), fourth: page(['oldest']) };
+  const panel = module.exports.sessionPanel(async ({ cursor = 'latest' }) => {
+    requests.push(cursor);
+    return pages[cursor];
+  });
+  const poll = async () => { now += 3000; panel.sync([row]); await tick(); };
+  panel.open(row);
+  await tick();
+  older.onclick();
+  await tick();
+  await poll(); // Both pages still fit. An unchanged head must not rewind the cursor.
+  older.onclick();
+  await tick();
+  feed.onscroll(); // Browsers dispatch the scroll event after the prepend has finished.
+  await poll();
+  assert.deepEqual(requests, ['latest', 'second', 'latest', 'third']);
+  assert.equal(messages.childElementCount, 7);
+  assert.ok(feed.scrollTop < feed.scrollHeight - feed.clientHeight);
+  older.onclick();
+  await tick();
+  feed.onscroll();
+  assert.equal(feed.scrollTop, 100); // Keep the reading position on an already scrollable page.
+  assert.equal(older.hidden, true);
+  assert.equal(messages.childElementCount, 8);
+  pages.latest = page(['new reply']);
+  feed.scrollTop = feed.scrollHeight - feed.clientHeight;
+  feed.onscroll();
+  await tick();
+  assert.equal(requests.at(-1), 'latest');
+  assert.equal(messages.childElementCount, 1);
+  assert.equal(messages.children[0].children[1], 'new reply');
+  pages.latest.nextCursor = 'second';
+  await poll();
+  assert.equal(older.hidden, false);
+});
 
 test('large escaped and multibyte dashboard data stays within budget with recent board and graph intact', async () => {
   const messages = Array.from({ length: 200 }, (_, i) => ({
