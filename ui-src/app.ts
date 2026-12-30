@@ -555,7 +555,7 @@ async function saveArchive(rows: Session[]) {
     const result = await call<{ count: number }>('ui_archive', { ...dashboardArgs(), archive, items });
     notify(`${archive ? 'Archived' : 'Restored'} ${result.count} session${result.count === 1 ? '' : 's'}.`);
     clearSelection();
-    if (!archive && result.count === snapshot.archiveCount) { archived = false; sessionPage = 0; }
+    if (!archive && result.count === snapshot.archiveCount) { archived = false; sessionPage = 0; reorderSessions = true; }
   } catch (error) { notify(errorText(error), true); }
   finally {
     archiving = false;
@@ -573,8 +573,7 @@ function archiveClick(target: HTMLElement) {
     archived = !archived;
     sessionPage = 0;
     main.scrollTop = 0;
-    ++revision;
-    return void refresh();
+    return reloadSessions();
   }
   if (action === 'select') selecting = true;
   else if (action === 'cancel') clearSelection();
@@ -722,7 +721,42 @@ function desktopCard(s: Session, online: boolean) {
     </div></article>`;
 }
 
+// Map#set updates a live row without changing its position. The input is already
+// newest first, so new projects and new threads append in activity order.
+const projectGroups = new Map<string, Map<string, Session>>();
+function groupSessions(rows: Session[], projects: boolean) {
+  const groups = projects ? projectGroups : new Map<string, Map<string, Session>>();
+  for (const row of rows) {
+    const path = row.projectWorkspace || row.workspace;
+    const group = groups.get(path) ?? new Map<string, Session>();
+    group.set(row.threadId, row);
+    groups.set(path, group);
+  }
+  // Prune after inserting so a project retains its slot even if all its cards changed.
+  const current = new Set(rows);
+  for (const [path, group] of groups) {
+    for (const [id, row] of group) if (!current.has(row)) group.delete(id);
+    if (!group.size) groups.delete(path);
+  }
+  return groups;
+}
+
+let listPress: { pointerId: number; row?: Session } | undefined;
+let pressTimer: number;
+let listDeferred = false;
+function releaseList() {
+  if (!listPress) return;
+  clearTimeout(pressTimer);
+  listPress = undefined;
+  if (listDeferred) {
+    listDeferred = false;
+    render();
+  }
+}
+
 function desktopSessions() {
+  // Only defer this subtree. The snapshot and open conversation stay live.
+  if (listPress) { listDeferred = true; return; }
   const projects = dashboardView === 'projects';
   // Native members use the worker cards on their Swarm's Overview.
   const desktop = { sessions: sessionRows().filter(s => archived ? s.control?.archived :
@@ -733,20 +767,14 @@ function desktopSessions() {
   warning.hidden = !warning.textContent || (!projects && tab !== 'overview');
   const show = (projects || tab === 'overview') && (!!desktop.sessions.length || archived ||
     !!snapshot.archiveCount && projects || (snapshot.sessionPages ?? 1) > 1);
+  const groups = groupSessions(desktop.sessions, projects);
   el('desktop').hidden = !show;
   if (!show) {
     if (!desktop?.sessions.length) update('desktop', '');
     return;
   }
-  // Group by full path. Different checkouts may share the same folder name.
-  const groups = new Map<string, Session[]>();
-  for (const session of desktop.sessions) {
-    const project = session.projectWorkspace || session.workspace;
-    const group = groups.get(project) ?? [];
-    group.push(session);
-    groups.set(project, group);
-  }
-  const sections = Array.from(groups, ([path, sessions]) => {
+  const sections = Array.from(groups, ([path, group]) => {
+    const sessions = Array.from(group.values());
     const folder = path.split('/').filter(Boolean).at(-1) || path;
     return `<div class="workspace-group">
       <div class="workspace-heading row" title="${html(path)}">${icon('folder')}
@@ -883,6 +911,13 @@ function splitLegacySnapshot(data: Snapshot) {
   data.sessionPages = 1;
 }
 
+let reorderSessions = false;
+function reloadSessions() {
+  ++revision;
+  reorderSessions = true;
+  void refresh();
+}
+
 function accept(data: Snapshot) {
   // Large snapshots share the original worker fields with the chat panel.
   for (const w of data.workers ?? []) {
@@ -894,6 +929,8 @@ function accept(data: Snapshot) {
   }
   if (!data.dashboardView) splitLegacySnapshot(data);
   if (dashboardView === 'swarms') resetSwarm(data.swarm?.swarmId ?? '');
+  if (reorderSessions || (snapshot.sessionPage ?? 0) !== (data.sessionPage ?? 0)) projectGroups.clear();
+  reorderSessions = false;
   snapshot = data;
   sessionPage = data.sessionPage ?? 0;
   workers = data.workers ?? [];
@@ -975,6 +1012,7 @@ async function refresh() {
 
 function switchPanel(next: DashboardView, target?: string) {
   if (archiving || (dashboardView === next && !target)) return;
+  projectGroups.clear();
   if (dashboardView === 'projects') projectPosition = { page: sessionPage, scroll: main.scrollTop, archived };
   ++revision;
   opening = undefined;
@@ -1043,7 +1081,7 @@ filter.onchange = () => {
   firstFeed = true;
   board();
 };
-refreshButton.onclick = () => void refresh();
+refreshButton.onclick = reloadSessions;
 el('notice').querySelector('button')!.onclick = () => notify('');
 el('post').onsubmit = event => {
   event.preventDefault();
@@ -1062,27 +1100,54 @@ el('steer').onsubmit = event => {
   if (message && selected) void perform('ui_steer', { name: selected, message }, `Guidance sent to @${selected}`);
 };
 
+el('desktop').addEventListener('pointerdown', event => {
+  if (dashboardView !== 'projects' || !event.isPrimary || event.button !== 0) return;
+  const id = (event.target as Element).closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  const row = id ? sessionRows().find(s => s.threadId === id) : undefined;
+  clearTimeout(pressTimer);
+  listPress = { pointerId: event.pointerId, row };
+  pressTimer = window.setTimeout(releaseList, 10000);
+});
+// Let the delegated click handlers finish before replacing their target.
+window.addEventListener('click', releaseList);
+window.addEventListener('pointerup', event => {
+  if (listPress?.pointerId !== event.pointerId) return;
+  clearTimeout(pressTimer);
+  pressTimer = window.setTimeout(releaseList, 400); // Drag/release outside with no click.
+}, true);
+window.addEventListener('pointercancel', event => {
+  if (listPress?.pointerId === event.pointerId) releaseList();
+}, true);
+window.addEventListener('blur', releaseList);
+
 el('desktop').addEventListener('click', event => {
   const target = event.target as Element;
+  const threadId = target.closest<HTMLElement>('[data-thread]')?.dataset.thread;
+  const row = threadId ? sessionRows().find(s => s.threadId === threadId) : undefined;
+  // A delayed action must not transfer to a new binding or a different turn.
+  const pressed = listPress?.row;
+  if (pressed && (!row || threadId !== pressed.threadId || row.control?.token !== pressed.control?.token ||
+      (target.closest('[data-archive], [data-speed], [data-stop]') && row.turnId !== pressed.turnId) ||
+      (target.closest('[data-speed]') && row.control?.nextFast !== pressed.control?.nextFast))) {
+    event.stopPropagation();
+    releaseList();
+    return;
+  }
   const group = target.closest<HTMLButtonElement>('[data-swarm]')?.dataset.swarm;
   if (group) return switchPanel('swarms', group);
   if (target.closest('.session-rate, [data-speed], [data-archive], [data-batch]')) return;
   const page = target.closest<HTMLButtonElement>('[data-page]')?.dataset.page;
   if (page !== undefined) {
-    ++revision;
     clearSelection();
     sessionPage = Number(page);
     main.scrollTop = 0;
-    void refresh();
+    reloadSessions();
     return;
   }
-  const threadId = target.closest<HTMLElement>('[data-thread]')?.dataset.thread;
-  if (!threadId || event.detail > 1) return;
+  if (!threadId || !row || event.detail > 1) return;
   // Keep selecting text in the task summary possible without switching apps.
   const selection = window.getSelection();
   if (!target.closest('button') && selection && !selection.isCollapsed && selection.containsNode(target, true)) return;
-  const row = sessionRows().find(s => s.threadId === threadId);
-  if (!row) return;
   if (target.closest('[data-stop]')) { chat.open(row); el<HTMLButtonElement>('chat-interrupt').click(); }
   else if (target.closest('[data-chat]') || !row.control?.canOpen) chat.open(row);
   else void openSession(threadId);
@@ -1149,6 +1214,7 @@ function applyContext(context?: McpUiHostContext) {
 
 app.ontoolinput = ({ arguments: args }) => {
   ++revision;
+  projectGroups.clear();
   entryReceived = true;
   archived = false;
   clearSelection();
@@ -1200,7 +1266,8 @@ app.onhostcontextchanged = context => applyContext(context);
 
 document.addEventListener('visibilitychange', () => {
   clearTimeout(timer);
-  if (!document.hidden) void refresh();
+  if (document.hidden) releaseList();
+  else void refresh();
 });
 
 async function connect() {

@@ -916,6 +916,122 @@ test('closing a second swarm leaves the first running swarm visible to conversat
     assert.deepEqual(Object.keys(json(path.join(dataDir, 'active-conversations.json'))), ['other']);
   }));
 
+// Exercise the dashboard's actual polling, rendering and delegated events with
+// deterministic snapshots. Count replacements even when the HTML looks identical.
+async function projectList(rows) {
+  const { code } = transformSync(read(new URL('../ui-src/app.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
+  const timers = new Map(), nodes = new Map();
+  const element = () => ({
+    listeners: {}, writes: 0, setAttribute() {}, contains() { return false; },
+    set innerHTML(markup) { this.markup = markup; this.writes++; },
+    querySelector: element, querySelectorAll: () => [],
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+    emit(type, event) { this.listeners[type](event); },
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  const document = { ...element(), getElementById: get };
+  const window = { ...element(), setInterval() {}, getSelection: () => null,
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; } };
+  const list = get('desktop');
+  const chat = { sync(rows) { this.rows = rows; }, open(row) { this.opened = row; this.writesAtClick = list.writes; } };
+  class App {
+    async connect() {}
+    getHostContext() {}
+    async callServerTool({ name, arguments: args }) {
+      assert.equal(name, 'ui_snapshot');
+      return { structuredContent: { dashboardView: args.dashboardView, sessionPage: args.sessionPage,
+        sessionPages: 2, swarms: [], managedSessions: structuredClone(rows) } };
+    }
+  }
+  runInNewContext(code, {
+    document, window, ResizeObserver: class { observe() {} }, clearTimeout: fn => timers.delete(fn),
+    require: () => ({ App, accessLabel: () => '', sessionPanel: () => chat }),
+  });
+  await tick();
+  async function advance(delay = 1500) {
+    const timer = [...timers].find(([, ms]) => ms === delay);
+    assert.ok(timer, 'Expected a timer for ' + delay + ' ms');
+    timers.delete(timer[0]);
+    timer[0]();
+    await tick();
+  }
+  const order = () => [...list.markup.matchAll(/data-thread="([^"]+)"/g)].map(match => match[1]);
+  return { list, window, chat, advance, order, refresh: get('refresh-board') };
+}
+
+function sessionCard(threadId, projectWorkspace, time) {
+  return { threadId, projectWorkspace, workspace: '/worktrees/' + threadId, source: 'worker', status: 'working',
+    lastActivity: new Date(time * 1000).toISOString(), control: { token: threadId, canSteer: true },
+    usage: { recentTps: 1, averageTps: 1, inputTokens: 1, outputTokens: 1 } };
+}
+
+test('Projects keeps groups and cards stable until manual refresh or navigation', async () => {
+  const rows = [sessionCard('a1', '/a/repo', 2), sessionCard('b1', '/b/repo', 3), sessionCard('a2', '/a/repo', 4)];
+  const { list, order, advance, refresh } = await projectList(rows);
+  assert.deepEqual(order(), ['a2', 'a1', 'b1']);
+  rows[0].lastActivity = new Date(5000).toISOString();
+  rows[1].lastActivity = new Date(6000).toISOString();
+  await advance();
+  assert.deepEqual(order(), ['a2', 'a1', 'b1']);
+  rows.push(sessionCard('a3', '/a/repo', 7), sessionCard('c1', '/c', 8));
+  await advance();
+  assert.deepEqual(order(), ['a2', 'a1', 'a3', 'b1', 'c1']);
+  refresh.onclick();
+  await tick();
+  assert.deepEqual(order(), ['c1', 'a3', 'a1', 'a2', 'b1']);
+  rows.splice(1, 1);
+  rows[0].lastActivity = new Date(9000).toISOString();
+  await advance();
+  assert.deepEqual(order(), ['c1', 'a3', 'a1', 'a2']);
+  list.emit('click', { target: { closest: selector => selector === '[data-page]' ? { dataset: { page: '1' } } : null } });
+  await tick();
+  assert.deepEqual(order(), ['a1', 'a3', 'a2', 'c1']);
+});
+
+test('Projects defers TPS replacements through click, keeps chat live and recovers from lost pointer events', async () => {
+  const row = sessionCard('a', '/repo', 1);
+  const { list, window, chat, advance } = await projectList([row]);
+  const target = { dataset: { thread: 'a' }, closest: selector => ['[data-thread]', '[data-chat]', 'button'].includes(selector) ? target : null };
+  const event = { pointerId: 1, isPrimary: true, button: 0, target, detail: 1 };
+  list.emit('pointerdown', event);
+  for (const tps of [11, 22]) {
+    row.usage.recentTps = tps;
+    await advance();
+    assert.equal(list.writes, 1);
+    assert.equal(chat.rows[0].usage.recentTps, tps);
+  }
+  window.emit('pointerup', event);
+  list.emit('click', event);
+  window.emit('click', event);
+  assert.equal(chat.opened.threadId, 'a');
+  assert.equal(chat.writesAtClick, 1);
+  assert.equal(list.writes, 2);
+  assert.match(list.markup, />22\.0</);
+  list.emit('pointerdown', event);
+  row.control.token = 'new binding';
+  row.usage.recentTps++;
+  await advance();
+  let stopped = false;
+  list.emit('click', { ...event, stopPropagation() { stopped = true; } });
+  assert.ok(stopped);
+  assert.equal(chat.opened.control.token, 'a');
+  assert.match(list.markup, />23\.0</);
+  for (const end of ['pointercancel', 'blur', 'pointerup', 'missing']) {
+    list.emit('pointerdown', event);
+    row.usage.recentTps++;
+    const before = list.writes;
+    await advance();
+    assert.equal(list.writes, before);
+    if (end !== 'missing') window.emit(end, event);
+    if (end === 'pointerup') await advance(400);
+    if (end === 'missing') await advance(10000);
+    assert.equal(list.writes, before + 1);
+  }
+});
+
 test('session panel keeps earlier pages across scroll events and polls, then resumes live updates at the bottom', async () => {
   const { code } = transformSync(read(new URL('../ui-src/session-panel.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
   const element = () => ({
