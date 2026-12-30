@@ -13,7 +13,7 @@ Use the current Antigravity conversation as a lightweight coordinator. Handle sh
 ## Dispatch policy
 
 - Start with the user's project root. Look up `session_list({ hostConversationId, workspace })` and reuse the relevant thread for follow-ups. Check its live controls first. A project can have several independent sessions and several Boards.
-- For each independent assignment, call `session_create` once with the original absolute project path and **omit swarmId**. This includes parallel agents, milestones, isolated worktrees and tasks that need completion notices. Give each a descriptive title and a self-contained brief with scope, verification and constraints. Let the plugin allocate the worktree.
+- For each independent assignment, call `session_create` once with the original absolute project path and **omit swarmId**. This includes parallel agents, milestones, isolated worktrees and tasks that need completion notices. Give each a descriptive title and enough context to start cold; let Codex decide how to do the work. Let the plugin allocate the worktree.
 - Use one shared Swarm only when the user asks for it or peers need Board messages, mentions or coordinated handoffs. Reuse a suitable Board or create one with `background: true` for the group. Never create one Swarm per independent assignment. Preserve active sessions and their current memberships.
 - `projectWorkspace` is the original project directory. `workspace` on a session is its execution directory, which may be a worktree. Use the project directory when starting sibling tasks. Always honor an explicitly selected workspace.
 
