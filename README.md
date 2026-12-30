@@ -99,6 +99,17 @@ In the conversation that should receive updates, try one of these prompts.
 
 **Swarms** has its own team selector and four views. Overview shows the selected team’s workers and relay sessions, Board shows shared messages, Workers shows individual logs and diffs, and Graph shows mentions. Selecting a team leaves the project list and session membership unchanged.
 
+<details>
+<summary>Dashboard example · From a project session to a shared Board</summary>
+
+Choose **Search rollout** on the verifier’s card to see the handoff from the web developer. The attached documentation thread stays independent. Both screenshots use sample data.
+
+| Projects | Swarms → Board |
+| --- | --- |
+| ![Two search tasks in atlas-web and an attached Codex Desktop thread in atlas-docs](assets/dashboard-projects.png) | ![The web developer asks the verifier to replay search requests in reverse order](assets/dashboard-swarms.png) |
+
+</details>
+
 The global sidebar covers all bots. A bot opens its own sessions with `open_board({ hostConversationId })`. An explicit `open_board({ swarmId })` goes straight to that team and uses its owning conversation for both tabs. A named swarm without a conversation ID stays limited to its own members.
 
 If the session bridge state is unreadable, the board reports a warning and keeps the original swarm controls available. It retries automatically and leaves the damaged file untouched. Large boards reuse worker metadata for the chat panel and may hide extra session controls to keep the roster and board available.
