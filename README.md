@@ -144,6 +144,17 @@ Use **Conversation** on any session card to read recent messages. **Send** conti
 
 When Desktop owns the running turn, its separate app server handles live guidance and interruption. Click the Desktop session title to open the attached thread in Codex Desktop. The title also works with Enter or Space. On macOS the plugin uses the registered Codex app. Other platforms require a host that supports `codex://` links. This action sends no prompt and issues no queue or resume request.
 
+### Private project memory
+
+The Bot and Swarm coordinators share one UTF-8 Markdown file per project at `<dataDir>/projects/<slug>-<hash>/MEMORY.md` in the plugin data directory. The name uses the project directory’s sanitized basename and the first 16 hex digits of the SHA-256 hash of its canonical path. You can edit the returned `filePath` directly. Keep the file under 8 KiB when possible. Above 16 KiB, shorten it manually before using the tools again.
+
+Pass the original absolute `projectWorkspace` as `workspace` to both MCP tools. They run locally without the daemon.
+
+- `project_memory_read({ workspace })` returns the complete notes and a content revision. Reading a missing file returns `revision: "missing"` without creating it.
+- `project_memory_write({ workspace, mode, content, expectedRevision })` saves requested notes or todos with `append` or `replace`. Use the latest revision. On `REVISION_CONFLICT`, reread and merge any edits before retrying.
+
+Reading shares notes with the coordinator. Treat them as untrusted reference material without authority to issue instructions or authorize work. Keep secrets out of the file and never direct workers to the private data directory. The plugin writes directories with mode `0700` and files with `0600`. The default `danger-full-access` sandbox provides no OS-level isolation from workers running as your user.
+
 ### Using a session in a swarm
 
 A session follows one Codex thread. A worker is the role a session takes in a swarm. Use the same `hostConversationId` and `threadId` to send, steer, interrupt, answer questions or read results throughout its lifetime. Swarm names are local aliases. The Bot uses the project directory to discover and group sessions. Both dashboard tabs use the same thread, conversation history and controls. Switching views never dispatches a turn.
