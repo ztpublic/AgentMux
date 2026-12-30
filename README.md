@@ -8,7 +8,7 @@ An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a
 - **Slash-Command Activated (Zero Global Pollution):** No global `~/.gemini/AGENTS.md` required. Background notifications cover independent sessions, explicit attachments and background swarms. The bundled Sidecar stays idle between checks.
 - **True `codex app-server` Control:** Multiplexes persistent multi-turn worker threads over a detached daemon running `codex app-server --stdio`—supporting live streaming, mid-turn `turn/steer`, clean `turn/interrupt`, `thread/fork` verifiers, and `dynamicTools` (`item/tool/call`) for worker-to-board communication.
 - **Safe Parallel Writes:** Automatically isolates write-capable workers into dedicated Git worktrees (`codex-swarm/<swarm>/<worker>`) with diff inspection, independent verification, squash/merge landing, and cleanup.
-- **Native Antigravity MCP App Dashboard:** Live side-pane (`aux_pane`) and sidebar (`global`) UI showing Overview, shared Board with `@mention` posting, Worker logs/diffs with click-to-open-file, and an interactive `@mention` topology Graph.
+- **Native Antigravity MCP App Dashboard:** Open Projects for conversations grouped by workspace, or Swarms for a team’s Overview, shared Board with `@mention` posting, worker logs and diffs, and mention Graph.
 - **Zero Runtime Dependencies:** The MCP server, detached daemon, and hooks run on pure Node.js ESM (`>=20`) with zero runtime `node_modules` required; `ui/board.html` is pre-bundled as a single self-contained HTML artifact.
 
 ---
@@ -20,7 +20,7 @@ Antigravity (Gemini Coordinator)
  ├── /codex-bot, /codex-swarm, /codex-delegate, /codex-review (skills/*/SKILL.md)
  ├── Scoped PreToolUse + Stop hooks                (foreground coordination and offline fallback)
  ├── MCP Server (scripts/mcp-server.mjs)           (zero-dep stdio JSON-RPC + MCP App ui://)
- │    └── Live Dashboard (ui/board.html)           (Overview / Board / Workers / Graph)
+ │    └── Live Dashboard (ui/board.html)           (Projects / Swarms)
  └── Detached Controller Daemon (scripts/daemon.mjs, Unix socket in PLUGIN_DATA)
       ├── Session registry                         (thread, workspace, optional Swarm role)
       ├── Atomic State Store + Shared @mention Board (board.jsonl + wakeup scheduler)
@@ -89,13 +89,17 @@ In the conversation that should receive updates, try one of these prompts.
 /codex-bot Stop watching thread <UUID>. Leave the original session running.
 ```
 
-**Archiving cards.** In Overview, choose **Archive** on an idle card or use **Select** for several cards. Open **Archived** to restore them. This hides the current turn in the plugin’s global and bot dashboards. A new turn automatically brings the card back. Conversations, notifications, team membership, Git worktrees and Codex Desktop history remain available. Running sessions, open questions and queued work stay visible.
+**Archiving cards.** In **Projects** or **Swarms → Overview**, choose **Archive** on an idle card or use **Select** for several cards. Open **Archived** to restore them. This hides the current turn in the plugin’s global and bot dashboards. A new turn automatically brings the card back. Conversations, notifications, team membership, Git worktrees and Codex Desktop history remain available. Running sessions, open questions and queued work stay visible.
 
 **Session speed.** Working cards show output tokens per second (TPS) over the last 30 seconds, using elapsed time for a younger turn. Finished cards keep the turn average (Avg TPS). Hover over the rate or focus it with the keyboard for the average and input/output token counts for this turn and the session. Codex reports output in batches, so the rate may briefly spike or fall to zero during tools and tests. The average includes waiting time. Missing usage appears as a dash. Only the dashboard reads these counters from the local Codex rollouts.
 
 **Fast and Standard.** The **New sessions** switch starts with the Codex default. Changing it sets the speed for future plugin sessions and forks across all bots. Each supported session also has a switch beside its permissions. Its setting takes effect on the next turn and stays with the thread after a restart or a change of Swarm. **Next** marks a change waiting for the current turn to finish. Steering, interrupting and sending messages remain separate actions. Fast can use more credits. The dashboard keeps these preferences local to the plugin and leaves the Codex configuration unchanged. Use Codex Desktop to set the speed of Desktop attachments.
 
-Open **Codex Swarm → Overview** in the global sidebar to see attached Desktop threads and standalone sessions grouped by full workspace path, 40 per page. Workers for the selected swarm have conversation and question controls on their existing cards. Use the selector to view another swarm. The bot opens its own view with `open_board({ hostConversationId })` using the current root conversation ID. Opening a named swarm also uses its owning conversation. Selecting a swarm in the global view keeps all bots visible. A named swarm without a conversation ID shows only its own workers. Workspace groups are for display only.
+**Projects** opens by default in the global sidebar and in a bot’s own dashboard. It groups attached Desktop threads, independent sessions and Swarm members by full project path, 40 per page. Click the Swarm name on a card to open its team. Returning to Projects restores the page and scroll position.
+
+**Swarms** has its own team selector and four views. Overview shows the selected team’s workers and relay sessions, Board shows shared messages, Workers shows individual logs and diffs, and Graph shows mentions. Selecting a team leaves the project list and session membership unchanged.
+
+The global sidebar covers all bots. A bot opens its own sessions with `open_board({ hostConversationId })`. An explicit `open_board({ swarmId })` goes straight to that team and uses its owning conversation for both tabs. A named swarm without a conversation ID stays limited to its own members.
 
 If the session bridge state is unreadable, the board reports a warning and keeps the original swarm controls available. It retries automatically and leaves the damaged file untouched. Large boards reuse worker metadata for the chat panel and may hide extra session controls to keep the roster and board available.
 
@@ -129,7 +133,7 @@ When Desktop owns the running turn, its separate app server handles live guidanc
 
 ### Using a session in a swarm
 
-A session follows one Codex thread. A worker is the role a session takes in a swarm. Use the same `hostConversationId` and `threadId` to send, steer, interrupt, answer questions or read results throughout its lifetime. Swarm names are local aliases. The Bot uses the project directory to discover and group sessions. When only background Swarms are active, the dashboard opens on **Project sessions**. Choose a Swarm from the menu to use its Board, then select **Project sessions** to return. Conversation IDs still determine who can manage a thread.
+A session follows one Codex thread. A worker is the role a session takes in a swarm. Use the same `hostConversationId` and `threadId` to send, steer, interrupt, answer questions or read results throughout its lifetime. Swarm names are local aliases. The Bot uses the project directory to discover and group sessions. Both dashboard tabs use the same thread, conversation history and controls. Switching views never dispatches a turn.
 
 **Full access** allows commands outside the worktree with the permissions of your user account. Worktrees isolate Git changes only. Existing sessions retain their previous access until explicitly changed. Read the `sandbox` and `turnId` from `session_read` before a change. `session_set_access` preserves the thread, history and checkout without starting work. It rejects Desktop attachments, read-only sessions, active turns, stale turn IDs and unresolved questions. The new setting applies on the next turn and persists until changed. Forks and classic workers default to read-only unless given a writable mode.
 

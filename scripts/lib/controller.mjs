@@ -1090,7 +1090,8 @@ export class SwarmController {
     };
   }
 
-  async uiSnapshot({ swarmId, hostConversationId, opening = false, scopeFromSwarm = false, sessionPage = 0, archived = false } = {}) {
+  async uiSnapshot({ swarmId, hostConversationId, opening = false, scopeFromSwarm = false, sessionPage = 0,
+    archived = false, dashboardView } = {}) {
     if (!opening) await this.speed.refresh(() => this.#ensureClient());
     // A swarm-only conversation entry must be scoped on the very first
     // request. Selecting the same swarm from the global pane stays global.
@@ -1105,31 +1106,46 @@ export class SwarmController {
     const unbound = !!named && !hostConversationId;
     const all = unbound ? [selected] : this.store.listSwarms({ hostConversationId });
     const swarms = all.filter(s => !s.sessionGroup);
+    // Projects paginates every managed session together. Do not select a
+    // default roster or read its Board here, even for a foreground swarm.
+    if (dashboardView === 'projects') {
+      const base = { dashboardView, swarms, hostConversationId, newSessionSpeed: this.speed.defaults(),
+        ...(unbound && { scopeFromSwarm: true }) };
+      return this.#dashboardSessions(base, all, { unbound, opening, archived, sessionPage });
+    }
     const active = hostConversationId && this.store.foregroundActive(hostConversationId);
     // Older index rows lack the background flag. Resolve them in memory only.
     const background = all.filter(s => s.status === 'active' &&
       (s.sessionGroup || (s.background ?? this.store.getSwarm(s.swarmId)?.background)));
     const foreground = swarms.find(s => s.status === 'active' && !background.includes(s));
-    const projectOverview = !active && !foreground && background.length > 0 && !unbound;
-    if (!projectOverview) swarmId ??= active?.swarmId ?? foreground?.swarmId ?? swarms[0]?.swarmId;
+    // Keep the combined response for open_board and existing clients.
+    const projectOverview = !dashboardView && !active && !foreground && background.length > 0 && !unbound;
+    if (!projectOverview) swarmId ??= active?.swarmId ?? foreground?.swarmId ??
+      swarms.find(s => s.status === 'active')?.swarmId ?? swarms[0]?.swarmId;
     const swarm = selected ?? (swarmId ? this.#swarm(swarmId) : null);
     const workers = swarm ? this.#roster(swarmId) : [];
     const board = swarm ? this.store.readBoardMessages(swarmId, { limit: Infinity }) : { messages: [], headSeq: 0 };
     const graph = buildMentionGraph(board.messages, [...workers, ...(swarm?.relays ?? [])]);
     board.messages = board.messages.slice(-200);
     const base = { swarms, swarm, workers, board, graph, hostConversationId, health: this.health(),
+      ...(dashboardView && { dashboardView }),
       ...(!opening && { newSessionSpeed: this.speed.defaults() }),
       ...(projectOverview && { projectOverview: true }), ...(unbound && { scopeFromSwarm: true }) };
+    // Legacy session groups can still contain a relay for this Board.
+    const groups = background.filter(s => s.swarmId !== swarmId && (!dashboardView || s.sessionGroup));
+    return this.#dashboardSessions(base, groups, { unbound, opening, archived, sessionPage });
+  }
+
+  async #dashboardSessions(base, groups, { unbound, opening, archived, sessionPage }) {
+    const { hostConversationId, swarm, dashboardView } = base;
     try {
       let desktop;
       if (!unbound) {
         await this.bridge.runner.reconcile(hostConversationId, undefined, true);
         desktop = this.bridge.dashboard(hostConversationId, !opening);
       }
-      // Old Bots created one background swarm per task. Keep their sessions
-      // visible together even while another Board is selected.
-      const groups = background.filter(s => s.swarmId !== swarmId);
-      return { ...base, ...this.sessions.dashboard(hostConversationId, swarm, groups, desktop, !opening, sessionPage, !unbound, archived) };
+      return { ...base, ...this.sessions.dashboard(hostConversationId, swarm, groups, desktop, !opening,
+        sessionPage, !unbound, archived, dashboardView === 'swarms') };
     } catch {
       // Never reset or overwrite a broken watch file. The original swarm,
       // board, logs and controls remain usable until a later poll recovers.

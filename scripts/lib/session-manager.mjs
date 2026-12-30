@@ -148,11 +148,12 @@ export class SessionManager {
     return sessions.sort((a, b) => (Date.parse(b.lastActivity) || 0) - (Date.parse(a.lastActivity) || 0));
   }
 
-  // Keep the selected roster available on every page. Other foreground swarms
-  // already have a selector and can contain years of worker history.
-  dashboard(hostConversationId, swarm, groups, desktop, app, page, includeIndependent, archived = false) {
+  // Filter membership before archive counts and pagination. On a Board the
+  // native roster stays available on every page, including archived members.
+  dashboard(hostConversationId, swarm, groups, desktop, app, page, includeIndependent, archived = false, swarmOnly = false) {
     const visible = swarm ? [swarm, ...groups] : groups;
-    const rows = this.collect(hostConversationId, desktop?.sessions, app, visible, includeIndependent);
+    const sessions = this.collect(hostConversationId, desktop?.sessions, app, visible, includeIndependent);
+    const rows = swarmOnly ? sessions.filter(s => swarm && s.swarmId === swarm.swarmId) : sessions;
     const archive = markArchived(this.c.store.dataDir, rows);
     const roster = [], independent = [];
     for (const row of rows) {

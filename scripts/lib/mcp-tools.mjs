@@ -13,6 +13,7 @@ const flag = { type: 'boolean' };
 const count = { type: 'integer', minimum: 0 };
 const list = { type: 'array', items: string };
 const choice = (...values) => ({ type: 'string', enum: values });
+const dashboardView = choice('projects', 'swarms');
 const effort = choice(...getConfig().allowedEfforts);
 const mode = choice('readonly', 'worktree', 'shared');
 const workspace = { ...string, description: 'Absolute path to the workspace.' };
@@ -126,9 +127,9 @@ export const TOOLS = [
   }, ['workspace']),
   tool('open_board', 'uiSnapshot', 'Open the live Codex Swarm dashboard. Pass your root hostConversationId for this bot. Omit both IDs for the global dashboard.',
     { swarmId, hostConversationId }, [], dashboard),
-  tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count, archived: flag }, [], appOnly),
+  tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count, archived: flag, dashboardView }, [], appOnly),
   tool('ui_archive', 'uiArchive', 'Archive or restore selected dashboard cards only.', {
-    swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count, archive: flag,
+    swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count, archive: flag, dashboardView,
     items: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'object', additionalProperties: false,
       properties: { threadId: string, turnId: string, token: string }, required: ['threadId', 'turnId', 'token'] } },
   }, ['archive', 'items'], appOnly),

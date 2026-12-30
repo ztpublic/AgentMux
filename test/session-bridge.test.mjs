@@ -2032,3 +2032,99 @@ test('servers without known local environment support always keep the worktree c
     assert.deepEqual(sessionDirectories(worker, version), { cwd: worker.cwd });
   }
 });
+
+test('Projects includes all live swarms with no roster duplication and Swarms scopes both cards and archives', async t => {
+  const { tool, raw, host, workspace, create, spawn, bridge, ids } = await compatibilityFixture(t);
+  const projects = { ...host, dashboardView: 'projects' };
+  const { swarmId } = await create('visible');
+  const second = await create('also visible');
+  const third = await create('background', { background: true });
+  const other = await create('other bot', { hostConversationId: randomUUID() });
+  const jobs = [];
+  for (const id of [swarmId, second.swarmId, third.swarmId, other.swarmId]) {
+    jobs.push(await spawn(id, 'member', 'work'));
+  }
+  await settled(tool, { ...host, threadId: jobs[0].threadId });
+  const independent = await tool('session_create', { ...host, workspace, message: 'work' });
+  await settled(tool, { ...host, threadId: independent.threadId });
+  bridge.attach(ids);
+  await tool('swarm_add_session', { ...ids, swarmId, name: 'relay' });
+  const view = { ...host, swarmId, dashboardView: 'swarms' };
+  const snapshot = await tool('ui_snapshot', projects);
+  assert.equal(snapshot.dashboardView, 'projects');
+  assert.equal(snapshot.sessionCount, 5);
+  assert.equal(snapshot.swarms.length, 3);
+  assert.ok(!snapshot.swarm && !snapshot.workers && !snapshot.board && !snapshot.graph);
+  assert.equal(snapshot.desktop.sessions[0].swarmId, swarmId);
+  assert.deepEqual(new Set(snapshot.managedSessions.map(s => s.threadId)),
+    new Set([independent.threadId, ...jobs.slice(0, 3).map(s => s.threadId)]));
+  assert.equal((await tool('ui_snapshot', { dashboardView: 'projects' })).sessionCount, 6);
+  const team = await tool('ui_snapshot', view);
+  assert.equal(team.dashboardView, 'swarms');
+  assert.equal(team.swarm.swarmId, swarmId);
+  assert.equal(team.workers.length, 1);
+  assert.deepEqual(team.managedSessions.map(s => s.threadId), [jobs[0].threadId]);
+  assert.deepEqual(team.desktop.sessions.map(s => s.threadId), [ids.threadId]);
+  const member = snapshot.managedSessions.find(s => s.threadId === jobs[0].threadId);
+  assert.ok(member.control.canArchive);
+  assert.equal(member.control.token, team.managedSessions[0].control.token);
+  const outsider = snapshot.managedSessions.find(s => s.threadId === independent.threadId);
+  assert.ok((await raw('ui_archive', { ...view, items: [archiveItem(outsider)], archive: true })).isError);
+  await tool('ui_archive', { ...projects, items: [archiveItem(member), archiveItem(outsider)], archive: true });
+  const archivedTeam = await tool('ui_snapshot', { ...view, archived: true });
+  assert.equal(archivedTeam.archiveCount, 1);
+  assert.ok(archivedTeam.managedSessions[0].control.archived);
+  assert.equal((await tool('ui_snapshot', { ...view, swarmId: second.swarmId })).archiveCount, 0);
+  assert.equal((await tool('ui_snapshot', projects)).archiveCount, 2);
+  await tool('ui_archive', { ...view, items: [archiveItem(archivedTeam.managedSessions[0])], archive: false });
+  assert.equal((await tool('ui_snapshot', projects)).archiveCount, 1);
+  assert.ok((await raw('ui_snapshot', { ...view, swarmId: other.swarmId })).isError);
+  assert.ok((await raw('ui_snapshot', { dashboardView: 'unknown' })).isError);
+});
+
+test('explicit dashboard views retain bot and unbound scopes when switching away from a named swarm', async t => {
+  const { create, tool, host, workspace, spawn } = await compatibilityFixture(t);
+  await tool('session_create', { ...host, workspace, message: 'hold' });
+  const empty = await tool('ui_snapshot', { ...host, dashboardView: 'swarms' });
+  assert.ok(!empty.swarm && !empty.managedSessions.length);
+  const background = await create('background only', { background: true });
+  const member = await spawn(background.swarmId, 'bot');
+  const team = await tool('ui_snapshot', { ...host, dashboardView: 'swarms' });
+  assert.equal(team.swarm.swarmId, background.swarmId);
+  assert.deepEqual(team.managedSessions.map(s => s.threadId), [member.threadId]);
+  const unbound = await tool('swarm_create', { workspace, title: 'unbound', goal: 'test' });
+  const privateMember = await spawn(unbound.swarmId, 'only');
+  for (const dashboardView of ['projects', 'swarms']) {
+    const snap = await tool('ui_snapshot', { dashboardView, swarmId: unbound.swarmId, scopeFromSwarm: true });
+    assert.equal(snap.scopeFromSwarm, true);
+    assert.deepEqual(snap.swarms.map(s => s.swarmId), [unbound.swarmId]);
+    assert.deepEqual(snap.managedSessions.map(s => s.threadId), [privateMember.threadId]);
+    const scoped = await tool('ui_snapshot', { dashboardView, swarmId: background.swarmId, scopeFromSwarm: true });
+    assert.equal(scoped.hostConversationId, host.hostConversationId);
+    assert.equal(scoped.managedSessions.length, dashboardView === 'projects' ? 2 : 1);
+    assert.ok(!JSON.stringify(scoped).includes(privateMember.threadId));
+  }
+});
+
+test('Projects paginates the full foreground roster, independently of the selected Board', async t => {
+  const { create, host, workspace, store, tool } = await compatibilityFixture(t);
+  const { swarmId } = await create('large group');
+  const workers = {};
+  for (let i = 0; i < 43; i++) {
+    const name = 'worker-' + i;
+    workers[name] = { name, swarmId, cwd: workspace, threadId: randomUUID(), turnId: randomUUID(), status: 'waiting' };
+  }
+  fs.writeFileSync(store.swarmPath(swarmId, 'workers.json'), JSON.stringify(workers));
+  const args = { ...host, dashboardView: 'projects' };
+  const first = await tool('ui_snapshot', args);
+  const second = await tool('ui_snapshot', { ...args, swarmId, sessionPage: 1 });
+  assert.equal(first.sessionPages, 2);
+  assert.equal(first.managedSessions.length, 40);
+  assert.equal(second.managedSessions.length, 3);
+  assert.equal(new Set([...first.managedSessions, ...second.managedSessions].map(r => r.threadId)).size, 43);
+  await tool('ui_archive', { ...args, sessionPage: 1, items: second.managedSessions.map(archiveItem), archive: true });
+  assert.equal((await tool('ui_snapshot', args)).sessionPages, 1);
+  const team = await tool('ui_snapshot', { ...host, swarmId, dashboardView: 'swarms' });
+  assert.equal(team.workers.length, 43);
+  assert.equal(team.archiveCount, 3);
+});
