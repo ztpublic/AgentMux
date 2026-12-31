@@ -290,8 +290,8 @@ export async function sendNotice(event) {
     notice = 'Thread ' + event.threadId + ', turn ' + event.turnId + ', question ' + event.questionId + '. ' +
       (event.kind === 'secret' ? 'Secret input cannot be forwarded. Ask the user to continue securely in Codex.'
         : 'Check session_question with your root hostConversationId, threadId, turnId and questionId. ' +
-          'For answerIn=desktop direct the user to the original Codex Desktop card. Only for answerIn=antigravity ask ' +
-          'the user and call session_answer once with their explicit choice. Never queue or steer answers yourself.');
+          'For answerIn=desktop direct the user to the original Codex Desktop card. Only for answerIn=antigravity, ' +
+          'ask the user by default and follow session_answer rules for explicit delegation. Never queue or steer answers yourself.');
   }
   if (!event.questionId) notice += ' ' + dispatchPolicy;
   const message = '[Codex Bot] ' + notice + ' Briefly update the user. An ended turn alone does not establish task success. Do not start new work.';
