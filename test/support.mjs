@@ -150,6 +150,7 @@ export async function checkDiscovery({ rpc, send }, efforts = ['xhigh', 'max', '
     'session_list', 'session_read', 'session_attach', 'session_detach', 'session_status', 'session_result', 'session_queue', 'session_question', 'session_answer',
     'swarm_add_session', 'swarm_remove_session', 'session_worktree', 'session_send',
     'session_create', 'session_set_access', 'session_fork', 'session_steer', 'session_interrupt', 'session_history', 'ui_session',
+    'project_memory_read', 'project_memory_write',
   ];
   assert.deepEqual(tools.map(t => t.name).sort(), expected.sort());
   for (const { name, inputSchema, _meta } of tools) {

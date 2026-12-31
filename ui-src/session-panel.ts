@@ -29,6 +29,7 @@ export function sessionPanel(request: Request, refresh: () => void, openDesktop:
   let epoch = 0, pending = false, reading = false, lastRead = 0;
   let confirmation: string | undefined, questionId: string | undefined;
   let cursor: string | null | undefined, previous = '', paging = false;
+  const atBottom = () => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 30;
 
   function report(text: string, error = false) {
     notice.hidden = !text;
@@ -86,12 +87,13 @@ export function sessionPanel(request: Request, refresh: () => void, openDesktop:
     try {
       const data: Chat = await rpc('history', earlier ? { cursor } : {});
       if (generation !== epoch) return;
-      cursor = data.nextCursor;
-      const stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 36 || !previous;
-      const before = feed.scrollHeight;
-      older.hidden = !cursor;
-      const key = JSON.stringify(data.messages);
+      const key = JSON.stringify([data.messages, data.nextCursor]);
+      // An unchanged live page must not rewind the cursor of an expanded history.
       if (earlier || previous !== key) {
+        const top = feed.scrollTop, before = feed.scrollHeight;
+        const stick = before - top - feed.clientHeight < 36 || !previous;
+        cursor = data.nextCursor;
+        older.hidden = !cursor;
         const list = document.createDocumentFragment();
         for (const { role, text } of data.messages) {
           const row = document.createElement('div');
@@ -103,14 +105,16 @@ export function sessionPanel(request: Request, refresh: () => void, openDesktop:
         }
         if (earlier) {
           messages.prepend(list);
-          feed.scrollTop += feed.scrollHeight - before;
-          paging = true;
+          // A short page has no scroll anchor. Applying the height delta there
+          // lands at the bottom and the resulting scroll event discards history.
+          feed.scrollTop = stick ? 0 : top + feed.scrollHeight - before;
+          paging = !atBottom();
         } else {
           messages.replaceChildren(list);
-          if (!data.messages.length) messages.textContent = 'No messages yet.';
           if (stick) feed.scrollTop = feed.scrollHeight;
           previous = key;
         }
+        if (!cursor && !messages.childElementCount) messages.textContent = 'No messages yet.';
       }
     } catch (err) {
       if (generation === epoch) report(String(err), true);
@@ -229,7 +233,7 @@ export function sessionPanel(request: Request, refresh: () => void, openDesktop:
   desktop.onclick = () => { if (session) openDesktop(session.threadId); };
   older.onclick = () => void read(true);
   feed.onscroll = () => {
-    if (paging && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 30) { paging = false; previous = ''; void read(); }
+    if (paging && atBottom()) { paging = false; void read(); }
   };
   input.oninput = () => { confirmation = undefined; controls(); };
   send.onclick = () => void submit(!questions.hidden ? 'answer' : session?.control?.canSteer ? 'steer' : 'send');

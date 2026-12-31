@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate as tick, setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
 import { atomicWrite, getConfig, resolveDataDir, sandboxToTurnPolicy, validateModelAndEffort } from '../scripts/lib/config.mjs';
 import { StateStore, sanitizeName } from '../scripts/lib/state-store.mjs';
 import { buildMentionGraph, formatMessagesForWorker, parseMentions } from '../scripts/lib/board.mjs';
@@ -15,6 +18,9 @@ import {
 } from '../scripts/lib/worktrees.mjs';
 import { DaemonClient } from '../scripts/lib/daemon-client.mjs';
 import { callTool } from '../scripts/lib/mcp-tools.mjs';
+import { dispatchPolicy, memoryPolicy } from '../scripts/lib/dispatch-policy.mjs';
+import { memoryRevision, readMemory, writeMemory } from '../scripts/lib/project-memory.mjs';
+import { sendNotice } from '../scripts/lib/session-bridge.mjs';
 import {
   checkClosed, checkDashboard, checkDiscovery, conversation, fixture, model, script, startMcp, stopDaemon, waitForWorker,
 } from './support.mjs';
@@ -131,6 +137,154 @@ test('atomic state replacement preserves readers, private modes and no temporary
   assert.throws(() => store.createSwarm({ swarmId: 's1' }), /already exists/);
   for (const name of ['../escape', 'ALL', 'Coordinator', '', 'w'.repeat(33)]) assert.throws(() => sanitizeName(name));
   assert.equal(sanitizeName('A-b_1'), 'a-b_1');
+});
+
+test('project memory reads create nothing and writes keep a single private Markdown file', t => {
+  const { dataDir, workspace } = temporary(t);
+  const hash = createHash('sha256').update(workspace).digest('hex').slice(0, 16);
+  const dir = path.join(dataDir, 'projects', 'repo-' + hash);
+  const filePath = path.join(dir, 'MEMORY.md');
+  assert.deepEqual(readMemory(dataDir, workspace), {
+    workspace, exists: false, revision: 'missing', bytes: 0, content: '', filePath,
+  });
+  assert.equal(fs.existsSync(dataDir), false);
+  assert.equal(memoryRevision(null), 'missing');
+  const write = (mode, content, expectedRevision) => writeMemory(dataDir, workspace, { mode, content, expectedRevision });
+  const first = write('append', '笔记', 'missing');
+  assert.deepEqual(first, { ok: true, workspace, filePath, bytes: 6,
+    revision: 'sha256:' + createHash('sha256').update('笔记').digest('hex') });
+  const second = write('append', 'two\n', first.revision);
+  const third = write('append', 'three', second.revision);
+  assert.equal(read(filePath), '笔记\ntwo\nthree');
+  const empty = write('replace', '', third.revision);
+  assert.deepEqual(readMemory(dataDir, workspace), {
+    workspace, exists: true, revision: memoryRevision(Buffer.alloc(0)), bytes: 0, content: '', filePath,
+  });
+  assert.notEqual(empty.revision, 'missing');
+  assert.throws(() => write('clear', 'bad', empty.revision), /mode|append/);
+  assert.deepEqual(fs.readdirSync(dir), ['MEMORY.md']);
+  for (const folder of [path.dirname(dir), dir]) assert.equal(fs.statSync(folder).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+});
+
+test('project memory uses canonical paths, rejects relative paths and isolates identical basenames', t => {
+  const { root, dataDir, workspace } = temporary(t);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(workspace, alias);
+  const other = path.join(root, 'other', 'repo');
+  fs.mkdirSync(other, { recursive: true });
+  const args = { mode: 'replace', content: 'here', expectedRevision: 'missing' };
+  assert.throws(() => readMemory(dataDir, 'repo'), /absolute/);
+  assert.throws(() => writeMemory(dataDir, '../repo', args), /absolute/);
+  assert.throws(() => writeMemory('data', workspace, args), /absolute/);
+  const saved = writeMemory(dataDir, alias + '/.', args);
+  assert.equal(saved.workspace, workspace);
+  assert.equal(readMemory(dataDir, workspace).content, 'here');
+  assert.equal(readMemory(dataDir, other).exists, false);
+  assert.notEqual(writeMemory(dataDir, other, args).filePath, saved.filePath);
+  const unsafe = path.join(root, '..项目 # 1');
+  fs.mkdirSync(unsafe);
+  assert.match(path.basename(path.dirname(readMemory(dataDir, unsafe).filePath)), /^[a-zA-Z0-9_-]+-[a-f0-9]{16}$/);
+});
+
+test('project memory rejects symlinks at every storage level for both reads and writes', t => {
+  const { root, dataDir, workspace } = temporary(t);
+  const { filePath } = readMemory(dataDir, workspace);
+  const outside = path.join(root, 'outside');
+  fs.mkdirSync(outside);
+  for (const entry of [path.join(dataDir, 'projects'), path.dirname(filePath), filePath]) {
+    fs.mkdirSync(path.dirname(entry), { recursive: true });
+    const target = entry === filePath ? path.join(outside, 'private') : outside;
+    if (entry === filePath) fs.writeFileSync(target, 'private');
+    fs.symlinkSync(target, entry);
+    assert.throws(() => readMemory(dataDir, workspace), /symlink/);
+    assert.throws(() => writeMemory(dataDir, workspace,
+      { mode: 'replace', content: 'outside', expectedRevision: 'missing' }), /symlink/);
+    assert.ok(fs.lstatSync(entry).isSymbolicLink());
+    if (entry === filePath) assert.equal(read(target), 'private');
+    else assert.deepEqual(fs.readdirSync(outside), []);
+    fs.unlinkSync(entry);
+  }
+  fs.symlinkSync(path.join(outside, 'missing'), filePath);
+  assert.throws(() => readMemory(dataDir, workspace), /symlink/);
+});
+
+test('project memory detects manual edits and returns the current byte revision without overwriting', t => {
+  const { dataDir, workspace } = temporary(t);
+  const args = { mode: 'replace', content: 'original', expectedRevision: 'missing' };
+  const { filePath, revision } = writeMemory(dataDir, workspace, args);
+  fs.writeFileSync(filePath, '手动\r\n');
+  const current = memoryRevision(fs.readFileSync(filePath));
+  for (const mode of ['append', 'replace']) {
+    assert.throws(() => writeMemory(dataDir, workspace, { ...args, mode, expectedRevision: revision }),
+      { code: 'REVISION_CONFLICT', revision: current });
+  }
+  assert.equal(read(filePath), '手动\r\n');
+  assert.equal(readMemory(dataDir, workspace).revision, current);
+  fs.writeFileSync(filePath, Buffer.from([0xff]));
+  assert.throws(() => readMemory(dataDir, workspace), /UTF-8/);
+  assert.throws(() => writeMemory(dataDir, workspace, { ...args, mode: 'append', expectedRevision: current }), /UTF-8/);
+  assert.deepEqual(fs.readFileSync(filePath), Buffer.from([0xff]));
+});
+
+test('project memory waits only for its own lock and rechecks edits made while waiting', async t => {
+  const { dataDir, workspace, root } = temporary(t);
+  const args = { mode: 'append', content: 'one', expectedRevision: 'missing' };
+  const { filePath, revision } = writeMemory(dataDir, workspace, args);
+  const hash = createHash('sha256').update(workspace).digest('hex').slice(0, 16);
+  const store = new StateStore(dataDir);
+  // The async owner holds this lock until control returns to the event loop.
+  const owner = store.withLock('project-memory-' + hash, async () => {});
+  const waiting = writeMemory(dataDir, workspace, { ...args, expectedRevision: revision });
+  assert.equal(writeMemory(dataDir, root, args).ok, true);
+  fs.writeFileSync(filePath, 'manual');
+  await owner;
+  await assert.rejects(waiting, { code: 'REVISION_CONFLICT', revision: memoryRevision(Buffer.from('manual')) });
+  assert.equal(read(filePath), 'manual');
+});
+
+test('project memory enforces both KiB boundaries on UTF-8 bytes and never truncates manual edits', t => {
+  const { dataDir, workspace } = temporary(t);
+  const write = (content, expectedRevision, mode = 'replace') =>
+    writeMemory(dataDir, workspace, { mode, content, expectedRevision });
+  const half = '记'.repeat(2730) + 'ok';
+  const small = write(half, 'missing');
+  assert.equal(small.bytes, 8192);
+  assert.equal(small.warning, undefined);
+  assert.equal(readMemory(dataDir, workspace).warning, undefined);
+  const warned = write(half + '!', small.revision);
+  assert.match(warned.warning, /8 KiB/);
+  assert.equal(readMemory(dataDir, workspace).warning, warned.warning);
+  const full = write(half + half, warned.revision);
+  assert.equal(full.bytes, 16384);
+  assert.equal(readMemory(dataDir, workspace).content, half + half);
+  assert.throws(() => write('!', full.revision, 'append'), /16 KiB/);
+  assert.throws(() => write(half + half + '!', full.revision), /16 KiB/);
+  assert.equal(read(full.filePath), half + half);
+  fs.appendFileSync(full.filePath, '!');
+  assert.throws(() => readMemory(dataDir, workspace), /16 KiB.*manually/);
+  assert.throws(() => write('short', full.revision), /16 KiB.*manually/);
+  assert.equal(read(full.filePath), half + half + '!');
+});
+
+test('project memory rejects secrets in the combined document without echoing any content', async t => {
+  const { dataDir, workspace } = temporary(t);
+  const client = { dataDir };
+  const args = { workspace, mode: 'append', expectedRevision: 'missing' };
+  for (const sample of ['-----BEGIN RSA PRIVATE KEY-----', 'sk-proj-abcdefgh', 'ghp_abcdefgh',
+    'github_pat_abcdefgh', 'AKIA0123456789ABCDEF', 'authorization: Bearer abcdefgh', 'postgres://user:password@host/db']) {
+    const response = await callTool(client, 'project_memory_write', { ...args, content: 'hidden-note ' + sample });
+    assert.equal(response.isError, true);
+    assert.match(response.structuredContent.error, /secret/i);
+    assert.ok(!JSON.stringify(response).includes(sample));
+    assert.ok(!JSON.stringify(response).includes('hidden-note'));
+  }
+  assert.equal(readMemory(dataDir, workspace).exists, false);
+  const { filePath } = writeMemory(dataDir, workspace, { ...args, content: 'safe' });
+  fs.writeFileSync(filePath, 'ghp_abcdefgh');
+  const { revision } = readMemory(dataDir, workspace);
+  assert.throws(() => writeMemory(dataDir, workspace, { ...args, content: 'safe', expectedRevision: revision }), /secret/);
+  assert.equal(read(filePath), 'ghp_abcdefgh');
 });
 
 test('locks serialize async owners, recover from errors and reclaim orphaned locks', async t => {
@@ -420,6 +574,91 @@ async function withMock(t, run, overrides = {}) {
   }
 }
 
+test('MCP project memory returns complete Chinese text and structured content without starting a daemon', t =>
+  withMock(t, async ({ workspace, dataDir, raw, tool }) => {
+    const missing = await tool('project_memory_read', { workspace });
+    assert.equal(missing.revision, 'missing');
+    assert.equal(fs.existsSync(dataDir), false);
+    const content = '项目记忆'.repeat(1000) + '\n末尾';
+    const args = { workspace, mode: 'replace', content };
+    assert.match((await raw('project_memory_write', args)).structuredContent.error, /expectedRevision/);
+    const saved = await tool('project_memory_write', { ...args, expectedRevision: missing.revision });
+    assert.equal(saved.bytes, Buffer.byteLength(content));
+    assert.equal(saved.filePath, missing.filePath);
+    assert.ok(saved.filePath.startsWith(dataDir + path.sep));
+    const reply = await raw('project_memory_read', { workspace });
+    assert.equal(reply.structuredContent.content, content);
+    assert.deepEqual(JSON.parse(reply.content[0].text), reply.structuredContent);
+    assert.equal(reply.structuredContent.revision, saved.revision);
+    for (const file of ['daemon.pid', 'daemon.sock', 'daemon.log']) assert.equal(fs.existsSync(path.join(dataDir, file)), false);
+  }));
+
+test('concurrent MCP project memory appends conflict on a shared revision and preserve every entry after re-read', async t => {
+  const temp = temporary(t);
+  const { workspace, dataDir } = temp;
+  const clients = [startMcp(temp), startMcp(temp), startMcp(temp)];
+  try {
+    const entries = ['one', 'two', 'three'];
+    const readLatest = client => client.tool('project_memory_read', { workspace });
+    const initial = await Promise.all(clients.map(readLatest));
+    const attempts = await Promise.all(clients.map(async (client, index) => {
+      let { revision } = initial[index];
+      for (let attempt = 1; attempt <= clients.length; attempt++) {
+        const reply = await client.raw('project_memory_write',
+          { workspace, mode: 'append', content: entries[index], expectedRevision: revision });
+        if (!reply.isError) return attempt;
+        assert.equal(reply.structuredContent.code, 'REVISION_CONFLICT');
+        assert.match(reply.structuredContent.revision, /^sha256:[0-9a-f]{64}$/);
+        revision = (await readLatest(client)).revision;
+      }
+      assert.fail('Append never succeeded');
+    }));
+    assert.equal(attempts.filter(count => count === 1).length, 1);
+    assert.deepEqual(readMemory(dataDir, workspace).content.split('\n').sort(), entries.sort());
+    assert.deepEqual(fs.readdirSync(path.join(dataDir, 'locks')), []);
+  } finally {
+    await Promise.all(clients.map(client => client.close()));
+  }
+});
+
+test('project memory policy appears only in managed session lists and status', t =>
+  withMock(t, async ({ workspace, raw, tool }) => {
+    const host = { hostConversationId: randomUUID() };
+    for (const name of ['session_list', 'session_status']) {
+      const reply = await raw(name, host);
+      assert.equal(reply.structuredContent.dispatchPolicy, dispatchPolicy);
+      assert.equal(reply.structuredContent.memoryPolicy, memoryPolicy);
+      assert.equal(JSON.parse(reply.content[0].text).memoryPolicy, memoryPolicy);
+    }
+    for (const args of [{ workspace, source: 'local' }, { workspace, source: 'local', ...host }]) {
+      const page = await tool('session_list', args);
+      assert.equal(page.source, 'local');
+      assert.ok(!Object.hasOwn(page, 'memoryPolicy'));
+    }
+    const group = await callTool({ call: async () => ({ swarmId: 'test' }) }, 'swarm_create',
+      { ...host, workspace, title: 'test', goal: 'test', background: true });
+    assert.equal(group.structuredContent.dispatchPolicy, dispatchPolicy);
+    assert.ok(!Object.hasOwn(group.structuredContent, 'memoryPolicy'));
+  }));
+
+test('Sidecar completion wakes retain dispatch guidance without project memory policy', async t => {
+  const { root } = temporary(t);
+  const cli = path.join(root, 'agentapi');
+  fs.writeFileSync(cli, '#!/bin/sh\nprintf "%s" "$3" > "$0.notice"\n' +
+    'printf \'{"response":{"sendMessage":{"recipientId":"%s"}}}\' "$2"\n', { mode: 0o700 });
+  const previous = process.env.PATH;
+  try {
+    process.env.PATH = root;
+    await sendNotice({ hostConversationId: randomUUID(), threadId: randomUUID(), turnId: randomUUID(), status: 'ended' });
+  } finally {
+    process.env.PATH = previous;
+  }
+  const notice = read(cli + '.notice');
+  assert.ok(notice.includes(dispatchPolicy));
+  assert.doesNotMatch(notice, /project_memory_|memoryPolicy/);
+  assert.ok(!notice.includes(memoryPolicy));
+});
+
 test('MCP discovery, validation and default policy reject invalid calls before Codex launch', t =>
   withMock(t, async mcp => {
     const { rpc, raw, trace, dataDir, workspace, tool } = mcp;
@@ -676,6 +915,188 @@ test('closing a second swarm leaves the first running swarm visible to conversat
     await tool('swarm_status', { swarmId: first.swarmId, close: true });
     assert.deepEqual(Object.keys(json(path.join(dataDir, 'active-conversations.json'))), ['other']);
   }));
+
+// Exercise the dashboard's actual polling, rendering and delegated events with
+// deterministic snapshots. Count replacements even when the HTML looks identical.
+async function projectList(rows) {
+  const { code } = transformSync(read(new URL('../ui-src/app.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
+  const timers = new Map(), nodes = new Map();
+  const element = () => ({
+    listeners: {}, writes: 0, setAttribute() {}, contains() { return false; },
+    set innerHTML(markup) { this.markup = markup; this.writes++; },
+    querySelector: element, querySelectorAll: () => [],
+    addEventListener(type, listener) { this.listeners[type] = listener; },
+    emit(type, event) { this.listeners[type](event); },
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  const document = { ...element(), getElementById: get };
+  const window = { ...element(), setInterval() {}, getSelection: () => null,
+    setTimeout(fn, delay) { timers.set(fn, delay); return fn; } };
+  const list = get('desktop');
+  const chat = { sync(rows) { this.rows = rows; }, open(row) { this.opened = row; this.writesAtClick = list.writes; } };
+  class App {
+    async connect() {}
+    getHostContext() {}
+    async callServerTool({ name, arguments: args }) {
+      assert.equal(name, 'ui_snapshot');
+      return { structuredContent: { dashboardView: args.dashboardView, sessionPage: args.sessionPage,
+        sessionPages: 2, swarms: [], managedSessions: structuredClone(rows) } };
+    }
+  }
+  runInNewContext(code, {
+    document, window, ResizeObserver: class { observe() {} }, clearTimeout: fn => timers.delete(fn),
+    require: () => ({ App, accessLabel: () => '', sessionPanel: () => chat }),
+  });
+  await tick();
+  async function advance(delay = 1500) {
+    const timer = [...timers].find(([, ms]) => ms === delay);
+    assert.ok(timer, 'Expected a timer for ' + delay + ' ms');
+    timers.delete(timer[0]);
+    timer[0]();
+    await tick();
+  }
+  const order = () => [...list.markup.matchAll(/data-thread="([^"]+)"/g)].map(match => match[1]);
+  return { list, window, chat, advance, order, refresh: get('refresh-board') };
+}
+
+function sessionCard(threadId, projectWorkspace, time) {
+  return { threadId, projectWorkspace, workspace: '/worktrees/' + threadId, source: 'worker', status: 'working',
+    lastActivity: new Date(time * 1000).toISOString(), control: { token: threadId, canSteer: true },
+    usage: { recentTps: 1, averageTps: 1, inputTokens: 1, outputTokens: 1 } };
+}
+
+test('Projects keeps groups and cards stable until manual refresh or navigation', async () => {
+  const rows = [sessionCard('a1', '/a/repo', 2), sessionCard('b1', '/b/repo', 3), sessionCard('a2', '/a/repo', 4)];
+  const { list, order, advance, refresh } = await projectList(rows);
+  assert.deepEqual(order(), ['a2', 'a1', 'b1']);
+  rows[0].lastActivity = new Date(5000).toISOString();
+  rows[1].lastActivity = new Date(6000).toISOString();
+  await advance();
+  assert.deepEqual(order(), ['a2', 'a1', 'b1']);
+  rows.push(sessionCard('a3', '/a/repo', 7), sessionCard('c1', '/c', 8));
+  await advance();
+  assert.deepEqual(order(), ['a2', 'a1', 'a3', 'b1', 'c1']);
+  refresh.onclick();
+  await tick();
+  assert.deepEqual(order(), ['c1', 'a3', 'a1', 'a2', 'b1']);
+  rows.splice(1, 1);
+  rows[0].lastActivity = new Date(9000).toISOString();
+  await advance();
+  assert.deepEqual(order(), ['c1', 'a3', 'a1', 'a2']);
+  list.emit('click', { target: { closest: selector => selector === '[data-page]' ? { dataset: { page: '1' } } : null } });
+  await tick();
+  assert.deepEqual(order(), ['a1', 'a3', 'a2', 'c1']);
+});
+
+test('Projects defers TPS replacements through click, keeps chat live and recovers from lost pointer events', async () => {
+  const row = sessionCard('a', '/repo', 1);
+  const { list, window, chat, advance } = await projectList([row]);
+  const target = { dataset: { thread: 'a' }, closest: selector => ['[data-thread]', '[data-chat]', 'button'].includes(selector) ? target : null };
+  const event = { pointerId: 1, isPrimary: true, button: 0, target, detail: 1 };
+  list.emit('pointerdown', event);
+  for (const tps of [11, 22]) {
+    row.usage.recentTps = tps;
+    await advance();
+    assert.equal(list.writes, 1);
+    assert.equal(chat.rows[0].usage.recentTps, tps);
+  }
+  window.emit('pointerup', event);
+  list.emit('click', event);
+  window.emit('click', event);
+  assert.equal(chat.opened.threadId, 'a');
+  assert.equal(chat.writesAtClick, 1);
+  assert.equal(list.writes, 2);
+  assert.match(list.markup, />22\.0</);
+  list.emit('pointerdown', event);
+  row.control.token = 'new binding';
+  row.usage.recentTps++;
+  await advance();
+  let stopped = false;
+  list.emit('click', { ...event, stopPropagation() { stopped = true; } });
+  assert.ok(stopped);
+  assert.equal(chat.opened.control.token, 'a');
+  assert.match(list.markup, />23\.0</);
+  for (const end of ['pointercancel', 'blur', 'pointerup', 'missing']) {
+    list.emit('pointerdown', event);
+    row.usage.recentTps++;
+    const before = list.writes;
+    await advance();
+    assert.equal(list.writes, before);
+    if (end !== 'missing') window.emit(end, event);
+    if (end === 'pointerup') await advance(400);
+    if (end === 'missing') await advance(10000);
+    assert.equal(list.writes, before + 1);
+  }
+});
+
+test('session panel keeps earlier pages across scroll events and polls, then resumes live updates at the bottom', async () => {
+  const { code } = transformSync(read(new URL('../ui-src/session-panel.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
+  const element = () => ({
+    children: [], classList: { toggle() {} },
+    get childElementCount() { return this.children.length; },
+    replaceChildren(list) { this.children = list?.children ?? []; },
+    append(...items) { this.children.push(...items); },
+    prepend(list) { this.children.unshift(...list.children); },
+  });
+  const nodes = new Map();
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  };
+  const document = { getElementById: get, createElement: element, createDocumentFragment: element };
+  get('session-dialog').showModal = () => {};
+  const feed = get('chat-feed'), messages = get('chat-messages'), older = get('chat-older');
+  feed.clientHeight = 400;
+  let top = 0;
+  Object.defineProperty(feed, 'scrollTop', {
+    get: () => top, set: value => { top = Math.max(0, Math.min(value, feed.scrollHeight - feed.clientHeight)); },
+  });
+  Object.defineProperty(feed, 'scrollHeight', { get: () => Math.max(feed.clientHeight, messages.childElementCount * 100) });
+  const module = {};
+  let now = 10000;
+  runInNewContext(code, { module, document, Date: { now: () => now } });
+  const row = { workspace: '/repo', threadId: 'thread', control: { token: 'session' } };
+  const requests = [];
+  const page = (text, nextCursor = null) => ({ messages: text.map(text => ({ role: 'user', text })), nextCursor });
+  const pages = { latest: page(['now'], 'second'), second: page(['recent'], 'third'),
+    third: page(['a', 'b', 'c', 'd', 'e'], 'fourth'), fourth: page(['oldest']) };
+  const panel = module.exports.sessionPanel(async ({ cursor = 'latest' }) => {
+    requests.push(cursor);
+    return pages[cursor];
+  });
+  const poll = async () => { now += 3000; panel.sync([row]); await tick(); };
+  panel.open(row);
+  await tick();
+  older.onclick();
+  await tick();
+  await poll(); // Both pages still fit. An unchanged head must not rewind the cursor.
+  older.onclick();
+  await tick();
+  feed.onscroll(); // Browsers dispatch the scroll event after the prepend has finished.
+  await poll();
+  assert.deepEqual(requests, ['latest', 'second', 'latest', 'third']);
+  assert.equal(messages.childElementCount, 7);
+  assert.ok(feed.scrollTop < feed.scrollHeight - feed.clientHeight);
+  older.onclick();
+  await tick();
+  feed.onscroll();
+  assert.equal(feed.scrollTop, 100); // Keep the reading position on an already scrollable page.
+  assert.equal(older.hidden, true);
+  assert.equal(messages.childElementCount, 8);
+  pages.latest = page(['new reply']);
+  feed.scrollTop = feed.scrollHeight - feed.clientHeight;
+  feed.onscroll();
+  await tick();
+  assert.equal(requests.at(-1), 'latest');
+  assert.equal(messages.childElementCount, 1);
+  assert.equal(messages.children[0].children[1], 'new reply');
+  pages.latest.nextCursor = 'second';
+  await poll();
+  assert.equal(older.hidden, false);
+});
 
 test('large escaped and multibyte dashboard data stays within budget with recent board and graph intact', async () => {
   const messages = Array.from({ length: 200 }, (_, i) => ({
