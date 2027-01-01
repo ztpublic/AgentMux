@@ -1,0 +1,13 @@
+{
+  "name": "agent-mux-codex",
+  "version": "0.1.0",
+  "description": "Codex plugin for coordinating Antigravity workers over agy ACP.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=20.0.0" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:live": "node --test test/live.mjs",
+    "validate": "node scripts/validate.mjs"
+  }
+}

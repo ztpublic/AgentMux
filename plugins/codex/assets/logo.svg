@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="hubGrad" x1="24" y1="24" x2="104" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="ringGrad" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+  </defs>
+  <!-- Outer orbital ring (with ~12% margin) -->
+  <circle cx="64" cy="64" r="44" stroke="url(#ringGrad)" stroke-width="3" stroke-dasharray="6 6" opacity="0.75"/>
+  <!-- Connecting spokes from coordinator to 3 worker nodes -->
+  <line x1="64" y1="64" x2="64" y2="22" stroke="url(#hubGrad)" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="27.6" y2="85" stroke="url(#hubGrad)" stroke-width="3.5" stroke-linecap="round"/>
+  <line x1="64" y1="64" x2="100.4" y2="85" stroke="url(#hubGrad)" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- Worker nodes (Codex hexagons/circles with contrast border) -->
+  <circle cx="64" cy="22" r="10.5" fill="#10B981" stroke="#0F172A" stroke-width="2.5"/>
+  <circle cx="27.6" cy="85" r="10.5" fill="#10B981" stroke="#0F172A" stroke-width="2.5"/>
+  <circle cx="100.4" cy="85" r="10.5" fill="#10B981" stroke="#0F172A" stroke-width="2.5"/>
+  <!-- Inner worker glyphs -->
+  <circle cx="64" cy="22" r="3.5" fill="#FFFFFF"/>
+  <circle cx="27.6" cy="85" r="3.5" fill="#FFFFFF"/>
+  <circle cx="100.4" cy="85" r="3.5" fill="#FFFFFF"/>
+  <!-- Central Gemini coordinator star/diamond -->
+  <path d="M64 42 C66.2 54.5 73.5 61.8 86 64 C73.5 66.2 66.2 73.5 64 86 C61.8 73.5 54.5 66.2 42 64 C54.5 61.8 61.8 54.5 64 42 Z" fill="url(#hubGrad)" stroke="#0F172A" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="64" cy="64" r="4" fill="#FFFFFF"/>
+</svg>

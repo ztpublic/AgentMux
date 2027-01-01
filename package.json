@@ -17,8 +17,13 @@
   },
   "scripts": {
     "build:ui": "npm --prefix plugins/antigravity run build:ui",
-    "test": "npm --prefix plugins/antigravity test",
+    "test": "npm run test:antigravity && npm run test:codex",
+    "test:antigravity": "npm --prefix plugins/antigravity test",
+    "test:codex": "npm --prefix plugins/codex test",
     "test:live": "npm --prefix plugins/antigravity run test:live",
-    "validate": "npm --prefix plugins/antigravity run validate"
+    "test:live:codex": "npm --prefix plugins/codex run test:live",
+    "validate": "npm run validate:antigravity && npm run validate:codex",
+    "validate:antigravity": "npm --prefix plugins/antigravity run validate",
+    "validate:codex": "npm --prefix plugins/codex run validate"
   }
 }
