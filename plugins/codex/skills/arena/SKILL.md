@@ -1,5 +1,5 @@
 ---
-name: mux-arena
+name: arena
 description: Run a blind AgentMux comparison when the user requests an Arena or a head-to-head test of Antigravity and Codex. Evaluate anonymous reports or Git changes, record a verdict and reveal the providers.
 ---
 

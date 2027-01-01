@@ -102,7 +102,7 @@ test('follow-ups preserve the conversation, deduplicate delivery, reject stale a
   assert.equal(check(hostConversationId), '');
   for (const name of ['bot', 'swarm', 'delegate', 'review', 'arena']) {
     const hint = check(hostConversationId, '/mux-' + name + ' do private work');
-    assert.ok(hint.includes('$agent-mux:mux-' + name));
+    assert.ok(hint.includes('$mux:' + name));
     assert.doesNotMatch(hint, /private work/);
   }
   assert.equal(check(hostConversationId, '/mux-delegate-other'), '');

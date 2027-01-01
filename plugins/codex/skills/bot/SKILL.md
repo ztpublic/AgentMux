@@ -1,5 +1,5 @@
 ---
-name: mux-bot
+name: bot
 description: Start, follow, resume or monitor Antigravity sessions from Codex when the user asks for the AgentMux bot or /mux-bot.
 ---
 

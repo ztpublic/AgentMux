@@ -1,5 +1,5 @@
 ---
-name: mux-delegate
+name: delegate
 description: Use AgentMux to delegate one or more focused tasks to Antigravity workers and synthesize their results in Codex. Use for explicit delegation or /mux-delegate.
 ---
 

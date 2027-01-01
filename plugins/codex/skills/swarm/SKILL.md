@@ -1,5 +1,5 @@
 ---
-name: mux-swarm
+name: swarm
 description: Coordinate a team of Antigravity workers from Codex with a shared mention board, isolated Git worktrees and independent verification. Use for an explicit swarm or /mux-swarm.
 ---
 

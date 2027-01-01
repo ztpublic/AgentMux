@@ -10,20 +10,22 @@ From the **AgentMux repository root**, run
 
 ```bash
 codex plugin marketplace add "$PWD"
-codex plugin add agent-mux@agent-mux-local
+codex plugin add mux@agent-mux-local
 ```
+
+**Upgrading an existing installation** — Finish active work, then run `codex plugin remove agent-mux@agent-mux-local` followed by `codex plugin add mux@agent-mux-local`. The existing marketplace and session data stay in place.
 
 Start a new Codex session. Open `/skills` or type `$` and choose an AgentMux skill. The names below are the ones Codex reports through `skills/list`. Codex uses [explicit skill mentions](https://learn.chatgpt.com/docs/build-skills) for these workflows. The original Antigravity slash commands correspond to the following skills.
 
 | Antigravity command | Try this in Codex |
 | --- | --- |
-| `/mux-bot` | `$agent-mux:mux-bot Start a read-only investigation of our build configuration and tell me when it finishes.` |
-| `/mux-delegate` | `$agent-mux:mux-delegate Find the cause of the failing pagination test. Cite files and lines.` |
-| `/mux-swarm` | `$agent-mux:mux-swarm Split parser and formatter fixes across two workers. Verify each diff before integrating.` |
-| `/mux-review` | `$agent-mux:mux-review Check my changes against main for regressions.` |
-| `/mux-arena` | `$agent-mux:mux-arena Compare two read-only designs for incremental indexing. Keep the authors hidden until the verdict.` |
+| `/mux-bot` | `$mux:bot Start a read-only investigation of our build configuration and tell me when it finishes.` |
+| `/mux-delegate` | `$mux:delegate Find the cause of the failing pagination test. Cite files and lines.` |
+| `/mux-swarm` | `$mux:swarm Split parser and formatter fixes across two workers. Verify each diff before integrating.` |
+| `/mux-review` | `$mux:review Check my changes against main for regressions.` |
+| `/mux-arena` | `$mux:arena Compare two read-only designs for incremental indexing. Keep the authors hidden until the verdict.` |
 
-For optional background notices and slash aliases, review and trust the plugin's `UserPromptSubmit` hook in Codex. The [Codex hooks guide](https://learn.chatgpt.com/docs/hooks) explains hook trust and execution. If your client forwards a literal `/mux-…` prompt to Codex, the hook selects the corresponding skill. Clients that reserve slash commands require the `$` form. All five skills can run without the hook. Installation is local to your Codex profile. To uninstall, use `codex plugin remove agent-mux@agent-mux-local`. Remove the catalog separately with `codex plugin marketplace remove agent-mux-local`. Finish active work and preserve any edits first.
+For optional background notices and slash aliases, review and trust the plugin's `UserPromptSubmit` hook in Codex. The [Codex hooks guide](https://learn.chatgpt.com/docs/hooks) explains hook trust and execution. If your client forwards a literal `/mux-…` prompt to Codex, the hook selects the corresponding skill. Clients that reserve slash commands require the `$` form. All five skills can run without the hook. Installation is local to your Codex profile. To uninstall, use `codex plugin remove mux@agent-mux-local`. Remove the catalog separately with `codex plugin marketplace remove agent-mux-local`. Finish active work and preserve any edits first.
 
 ## How it works
 

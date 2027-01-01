@@ -1,5 +1,5 @@
 ---
-name: mux-review
+name: review
 description: Request an independent read-only Antigravity review of local changes, a branch, commit or custom scope and verify the findings in Codex. Use for explicit AgentMux reviews or /mux-review.
 ---
 

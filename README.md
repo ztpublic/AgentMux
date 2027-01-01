@@ -9,7 +9,7 @@ Each host platform lives in its own self-contained plugin directory under `plugi
 | Host Plugin | Path | Status | Commands |
 |---|---|---|---|
 | **Antigravity** | [`plugins/antigravity/`](plugins/antigravity/) | Available (OpenAI Codex backend; extensible to Claude Code, Grok, etc.) | `/mux-bot`, `/mux-swarm`, `/mux-delegate`, `/mux-arena`, `/mux-review` |
-| **Codex** | [`plugins/codex/`](plugins/codex/) | Available (Antigravity via `agy acp`) | `$agent-mux:mux-bot`, `$agent-mux:mux-swarm`, `$agent-mux:mux-delegate`, `$agent-mux:mux-arena`, `$agent-mux:mux-review` |
+| **Codex** | [`plugins/codex/`](plugins/codex/) | Available (Antigravity via `agy acp`) | `$mux:bot`, `$mux:swarm`, `$mux:delegate`, `$mux:arena`, `$mux:review` |
 | **Claude Code** | `plugins/claude-code/` | Planned | — |
 | **Grok** | `plugins/grok/` | Planned | — |
 
@@ -19,10 +19,10 @@ With Node.js 20+, Git, Codex and an authenticated Antigravity CLI, run these com
 
 ```bash
 codex plugin marketplace add "$PWD"
-codex plugin add agent-mux@agent-mux-local
+codex plugin add mux@agent-mux-local
 ```
 
-In a new Codex conversation, select `$agent-mux:mux-delegate` and describe a task. Codex coordinates the work and calls Antigravity through the plugin's local MCP server. See the [Codex plugin guide](plugins/codex/README.md) for all five skills, worktree behavior, background updates and permissions.
+In a new Codex conversation, select `$mux:delegate` and describe a task. Codex coordinates the work and calls Antigravity through the plugin's local MCP server. See the [Codex plugin guide](plugins/codex/README.md) for all five skills, worktree behavior, background updates and permissions.
 
 ## Quick Start (Antigravity Plugin)
 

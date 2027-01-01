@@ -273,7 +273,7 @@ function renderProjects() {
   }
   $('count').textContent = plural(count,'session') + ' in ' + plural(groups.size,'project');
   $('groups').replaceChildren(...(rows.length ? rows : [el('p','blank',snapshot.sessions.length
-    ? 'No sessions match this filter.' : 'Start an Antigravity session from Codex with $mux-bot.')]));
+    ? 'No sessions match this filter.' : 'Start an Antigravity session from Codex with $mux:bot.')]));
 }
 
 function selectSwarm(id) {
@@ -389,7 +389,7 @@ function render() {
   $('team').hidden = !swarm;
   if (!swarm) {
     current = null;
-    $('empty').textContent = requested ? 'This swarm is unavailable. Choose Swarms to see other teams.' : 'No swarms yet. Start a team in Codex with $mux-swarm.';
+    $('empty').textContent = requested ? 'This swarm is unavailable. Choose Swarms to see other teams.' : 'No swarms yet. Start a team in Codex with $mux:swarm.';
     return;
   }
   $('picker').replaceChildren(...snapshot.swarms.map(s => new Option(s.title || s.swarmId, s.swarmId)));

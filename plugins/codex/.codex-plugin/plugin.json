@@ -1,5 +1,5 @@
 {
-  "name": "agent-mux",
+  "name": "mux",
   "version": "0.1.0",
   "description": "Coordinate Antigravity sessions, delegate to parallel workers, request independent reviews and compare blind Arena submissions from Codex.",
   "author": { "name": "ztpublic", "url": "https://github.com/ztpublic" },
@@ -15,9 +15,9 @@
     "category": "Productivity",
     "logo": "./assets/logo.svg",
     "defaultPrompt": [
-      "Use $agent-mux:mux-review to check my uncommitted changes.",
-      "Use $agent-mux:mux-delegate to investigate the failing tests with Antigravity.",
-      "Use $agent-mux:mux-swarm to split this task across independent workers."
+      "Use $mux:review to check my uncommitted changes.",
+      "Use $mux:delegate to investigate the failing tests with Antigravity.",
+      "Use $mux:swarm to split this task across independent workers."
     ]
   }
 }

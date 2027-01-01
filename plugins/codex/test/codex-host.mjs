@@ -24,7 +24,7 @@ export async function inCodex(test, { live = false } = {}) {
   let child;
   try {
     execFileSync('codex', ['plugin', 'marketplace', 'add', root, '--json'], config);
-    const installed = JSON.parse(execFileSync('codex', ['plugin', 'add', 'agent-mux@agent-mux-local', '--json'], config));
+    const installed = JSON.parse(execFileSync('codex', ['plugin', 'add', 'mux@agent-mux-local', '--json'], config));
     child = spawn('codex', ['app-server', '--stdio'], { ...config, stdio: ['pipe', 'pipe', 'inherit'] });
     const pending = new Map();
     let seq = 0;
@@ -49,7 +49,7 @@ export async function inCodex(test, { live = false } = {}) {
     });
     await rpc('initialize', { clientInfo: { name: 'agent_mux_validation', version: '0.1.0' }, capabilities: { experimentalApi: true } });
     send({ method: 'initialized', params: {} });
-    const skills = (await rpc('skills/list', { cwds: [home] })).data[0].skills.filter(s => s.name.startsWith('agent-mux:'));
+    const skills = (await rpc('skills/list', { cwds: [home] })).data[0].skills.filter(s => s.name.startsWith('mux:'));
     const { data } = await rpc('mcpServerStatus/list', {});
     const server = data.find(s => s.pluginId === installed.pluginId && s.name === 'hub');
     assert.ok(server?.serverInfo, server?.toolsError || 'Codex could not load AgentMux');
