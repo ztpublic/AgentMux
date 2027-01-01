@@ -19,7 +19,7 @@ Compare [the original Swarm workflow](assets/architecture-before.svg) with [the 
 
 ```text
 Antigravity (Gemini Coordinator)
- ├── /codex-bot, /codex-swarm, /codex-delegate, /codex-review (skills/*/SKILL.md)
+ ├── /codex-bot, /codex-swarm, /codex-delegate, /codex-arena, /codex-review (skills/*/SKILL.md)
  ├── Scoped PreToolUse + Stop hooks                (foreground coordination and offline fallback)
  ├── MCP Server (scripts/mcp-server.mjs)           (zero-dep stdio JSON-RPC + MCP App ui://)
  │    └── Live Dashboard (ui/board.html)           (Projects / Swarms)
@@ -42,6 +42,7 @@ Antigravity (Gemini Coordinator)
 | `/codex-bot <request>` | Follow an existing Codex Desktop thread or delegate a new task and get a completion notice in this Antigravity Desktop conversation. |
 | `/codex-swarm <goal>` | Full multi-worker swarm: Gemini decomposes the task, opens the live dashboard, spawns parallel Codex workers on isolated worktrees, coordinates via the shared `@mention` board, verifies diffs with a read-only `@verifier`, lands approved changes, and synthesizes the final result. |
 | `/codex-delegate <task>` | Lightweight 1–N worker delegation for concrete investigation, evidence collection, debugging, or coding without full swarm ceremony. |
+| `/codex-arena <task>` | Blind head-to-head Arena: runs OpenAI Codex and an Antigravity (Gemini) subagent on the exact same task in independent Git worktrees, blindly evaluates randomized Candidate A vs Candidate B, lands or combines the best result, and reveals identities only after deciding. |
 | `/codex-review [scope]` | Independent read-only adversarial code review of uncommitted changes, a base branch, a commit, or custom targets using Codex at `xhigh`/`max`. |
 
 ---
@@ -214,6 +215,28 @@ For `antigravity`, the Bot shows you the questions and options and waits by defa
 The Sidecar checks complete records every two seconds for questions, `task_complete` and `turn_aborted`. A stale working state (15 minutes), parse errors and missing terminal records cannot establish success. Notifications carry IDs and status through `agentapi send-message`. Text is retrieved separately when authorized. A receipt confirms API acceptance. A retry can deliver the same notice twice if interrupted during acknowledgment.
 
 **New workers.** Pass `background: true` and a valid `hostConversationId` to `swarm_create`, then use the returned `swarmId` with `worker_spawn`. Background mode requires a recent Sidecar heartbeat, uses the configured write sandbox for writers, and lets the host finish its current turn while workers run. Background swarms do not take over foreground hooks or implicit dispatch. Always pass the background swarm ID for its workers. If the Sidecar goes offline, the Stop hook also waits for background work. Board mentions wait behind pending questions, including when Steer active is checked. The worker can read the queued mentions after answering, and any unread mentions wake it when the turn ends. Use `worker_result` for managed workers. A turn ending never establishes that acceptance criteria passed.
+
+## Blind Cross-Model Arena (`/codex-arena`)
+
+Run the exact same task in parallel across **OpenAI Codex** and a native **Antigravity subagent** (inheriting the orchestrator's Gemini model), each in an isolated Git worktree pinned to the same `HEAD` commit (or `mode: "readonly"` for analysis/design tasks).
+
+To prevent self-preference and position bias when the Gemini orchestrator evaluates both solutions:
+
+- **Sealed submission:** Codex runs internally inside the plugin daemon without returning diffs or summaries during `arena_start` / `arena_wait`. The Antigravity contestant submits its report and isolated checkout snapshot via `arena_submit` (using a secret per-run token) and replies to the orchestrator only with `SUBMITTED`. If a contestant accidentally leaks prose in its reply, the skill falls back to a fresh clean-context Blind Judge subagent.
+- **Symmetric blind packet (`arena_packet`):** The daemon flips a cryptographic coin (`crypto.randomInt(2)`) to map the two contestants to **Candidate A** and **Candidate B**, materializes both into neutral worktrees (`candidate-a` / `candidate-b`) with identical branch format, neutral Git identity (`Arena Candidate <candidate@local>`), and identical commit timestamps, removes the raw execution worktrees/branches before judging begins, and scrubs internal paths and runtime IDs from both reports.
+- **Choose, supplement, or combine while blind:** The orchestrator inspects diffs, reads files, or runs tests in either candidate worktree, and can land one candidate outright (`arena_land`) or fold complementary improvements from the other candidate while still blind.
+- **Locked post-decision reveal (`arena_verdict`):** Recording the verdict (`pick_a`, `pick_b`, `base_a_supplement_b`, `base_b_supplement_a`, `combine`, or `neither`) permanently locks the judgment and reveals which candidate was OpenAI Codex and which was Antigravity (Gemini), followed by `arena_cleanup`.
+
+| MCP tool | Behavior |
+|---|---|
+| `arena_start` | Launch Codex in an isolated worktree (or `readonly`) and return `arenaId`, `nativeToken`, and the verbatim `contestantPrompt` for an Antigravity `self` subagent. |
+| `arena_claim_worktree` | Contestant-only fallback: lazily allocate a plugin-managed Git worktree pinned to `baseCommit` if the Antigravity subagent is not already in an isolated checkout. |
+| `arena_submit` | Contestant-only: submit the Antigravity report and snapshot its isolated checkout changes into the daemon without returning details to the orchestrator. |
+| `arena_wait` | Wait for `codex`, `both`, or `any` completion (or check status with `timeoutSeconds: 0`) without leaking outputs, diffs, or mapping. |
+| `arena_packet` | Seal completed contestants into randomized neutral `Candidate A` / `Candidate B` worktrees and return anonymized reports and diffs. |
+| `arena_land` | Squash, merge, or cherry-pick `Candidate A` or `Candidate B` into the source repository with neutral Git metadata (stays blind if called before `arena_verdict`). |
+| `arena_verdict` | Record the blind decision and rationale, lock the verdict, and reveal provider identities. |
+| `arena_cleanup` | Remove all Arena worktrees and branches (pass `cancel: true` to interrupt an active Codex run). |
 
 ## Configuration (Environment Variables)
 

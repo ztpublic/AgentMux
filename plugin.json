@@ -3,7 +3,7 @@
   "name": "codex-swarm",
   "displayName": "Codex Swarm",
   "version": "0.1.0",
-  "description": "Orchestrate parallel OpenAI Codex workers over app-server from Gemini, with a shared mention board, Git worktree isolation, adversarial code review, and a live MCP App dashboard.",
+  "description": "Orchestrate parallel OpenAI Codex workers over app-server from Gemini, with a shared mention board, Git worktree isolation, blind cross-model Arena evaluation, adversarial code review, and a live MCP App dashboard.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/codex-bot Watch a Codex Desktop thread and notify me when its turn ends",
@@ -21,6 +21,7 @@
   "keywords": [
     "codex",
     "swarm",
+    "arena",
     "multi-agent",
     "orchestration",
     "code-review"

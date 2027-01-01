@@ -152,7 +152,9 @@ function handle({ id, method, params: p, error, result }) {
   if (method === 'thread/queue/add') return reply({ queuedSubmission: { ...p, id: 'mock-queue-id' } });
   if (['thread/start', 'thread/fork', 'thread/resume'].includes(method)) {
     if (method === 'thread/start') {
-      if (p.developerInstructions) assert.deepEqual(p.dynamicTools.map(t => t.name).sort(), ['board_post', 'board_read', 'worker_report', 'worker_status']);
+      if (p.developerInstructions && p.dynamicTools?.length) {
+        assert.deepEqual(p.dynamicTools.map(t => t.name).sort(), ['board_post', 'board_read', 'worker_report', 'worker_status']);
+      }
       for (const t of p.dynamicTools ?? []) {
         assert.equal(t.type, 'function');
         assert.equal(t.inputSchema.type, 'object');
@@ -222,9 +224,33 @@ function handle({ id, method, params: p, error, result }) {
   assert.equal(p.sandboxPolicy.type, { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite',
     'danger-full-access': 'dangerFullAccess' }[thread.sandbox]);
   if (p.outputSchema) {
-    assert.deepEqual(p.outputSchema.required, ['summary', 'findings']);
+    if (p.outputSchema.required?.includes('findings')) {
+      assert.deepEqual(p.outputSchema.required, ['summary', 'findings']);
+      return reply({ turn: { ...turn, status: 'completed', items: [
+        { type: 'agentMessage', text: JSON.stringify({ summary: 'Custom review', findings: [] }) },
+      ] } });
+    }
+    assert.deepEqual(p.outputSchema.required, ['summary', 'approach', 'verification', 'filesChanged', 'caveats']);
+    const text = p.input[0].text;
+    if (text.includes('arena-hold')) return reply({ turn });
+    if (text.includes('arena-fail')) {
+      return reply({ turn: { ...turn, status: 'failed', error: { message: 'mock arena failure in ' + thread.runtimeCwd } } });
+    }
+    const filesChanged = [];
+    if (text.includes('arena-write')) {
+      fs.writeFileSync(path.join(thread.runtimeCwd, 'codex-solution.txt'), 'solution-from-codex\n');
+      fs.writeFileSync(path.join(thread.runtimeCwd, 'seed.txt'), 'seed-modified-by-codex\n');
+      filesChanged.push('codex-solution.txt', 'seed.txt');
+    }
+    const payload = {
+      summary: 'Implemented arena task (' + text.slice(0, 40) + ')',
+      approach: 'Direct modular implementation in ' + thread.runtimeCwd,
+      verification: 'Ran checks in ' + thread.runtimeCwd + ' (thread ' + threadId + ')',
+      filesChanged,
+      caveats: 'None',
+    };
     return reply({ turn: { ...turn, status: 'completed', items: [
-      { type: 'agentMessage', text: JSON.stringify({ summary: 'Custom review', findings: [] }) },
+      { type: 'agentMessage', text: JSON.stringify(payload) },
     ] } });
   }
   const text = p.input[0].text;

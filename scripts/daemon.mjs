@@ -20,6 +20,7 @@ const methods = new Set([
   'swarmAddSession', 'swarmRemoveSession', 'sessionWorktree',
   'sessionCreate', 'sessionSetAccess', 'sessionFork', 'sessionSteer', 'sessionInterrupt', 'sessionHistory', 'uiSession',
   'sessionList', 'sessionRead', 'sessionAttach', 'sessionDetach', 'sessionStatus', 'sessionResult', 'sessionQueue', 'sessionQuestion', 'sessionAnswer',
+  'arenaStart', 'arenaClaimWorktree', 'arenaSubmit', 'arenaWait', 'arenaPacket', 'arenaVerdict', 'arenaLand', 'arenaCleanup',
 ]);
 
 function readPid() {
@@ -96,7 +97,7 @@ async function dispatch(line) {
     if (method === 'health') return { id, result: { ...controller.health(), fingerprint } };
     if (method === 'drainIfIdle') {
       const status = controller.health();
-      const idle = !stopping && inFlight === 1 && !status.activeWorkers && !controller.waiters.size;
+      const idle = !stopping && inFlight === 1 && !status.activeWorkers && !controller.waiters.size && !controller.arenas.waiters.size;
       if (idle) setImmediate(shutdown);
       return { id, result: { draining: idle, pid: process.pid, activeWorkers: status.activeWorkers } };
     }

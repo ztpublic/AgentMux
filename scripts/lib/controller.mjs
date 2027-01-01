@@ -12,6 +12,7 @@ import { SessionManager } from './session-manager.mjs';
 import { SessionSpeed, serviceTier, isFast } from './session-speed.mjs';
 import { SettingsStore } from './settings.mjs';
 import { projectWorkspace, resolveProjectId, sessionDirectories } from './session-project.mjs';
+import { ArenaManager } from './arena.mjs';
 
 const now = () => new Date().toISOString();
 const unavailable = error => error.code === -32601 || error.cause?.code === 'ENOENT';
@@ -141,6 +142,7 @@ export class SwarmController {
     this.speed = new SessionSpeed(this.settings, this.config.defaultModel);
     this.bridge = new SessionBridge(this.store);
     this.sessions = new SessionManager(this);
+    this.arenas = new ArenaManager(this);
     this.dataDir = this.store.dataDir;
     this.client = null;
     this.clientInfo = null;
@@ -177,9 +179,14 @@ export class SwarmController {
 
   health() {
     return {
-      ok: !this.closed, pid: process.pid, dataDir: this.dataDir, activeWorkers: this.runs.size + this.bridge.runner.runs.size,
+      ok: !this.closed, pid: process.pid, dataDir: this.dataDir,
+      activeWorkers: this.runs.size + this.bridge.runner.runs.size + this.arenas.activeCount(),
       codex: this.clientInfo, respectSystemProxyActive: this.clientInfo?.respectSystemProxyActive ?? null,
     };
+  }
+
+  ensureClient() {
+    return this.#ensureClient();
   }
 
   async #ensureClient() {
@@ -191,6 +198,7 @@ export class SwarmController {
       client.on('notification', (method, params) => {
         if (client !== this.client) return;
         if (method === 'serverRequest/resolved') this.bridge.questions.cancel(client, params.requestId);
+        if (this.arenas.onNotification(method, params)) return;
         const run = this.threads.get(params?.threadId);
         if (!run) return;
         if (run.early) run.early.push([method, params]);
@@ -201,6 +209,7 @@ export class SwarmController {
         this.bridge.questions.cancel(client);
         this.client = this.clientInfo = null;
         this.loaded.clear();
+        this.arenas.onClientExit(error);
         for (const run of [...this.runs.values()]) {
           if (run.ending || run.preparingWorktree) continue;
           this.#log(run.worker, error.message + '\n');
@@ -222,6 +231,7 @@ export class SwarmController {
 
   close() {
     this.closed = true;
+    this.arenas.close();
     for (const run of [...this.runs.values()]) this.#finish(run, 'failed', 'Daemon stopped. Resume via worker_steer.');
     this.bridge.close();
     this.client?.close();
@@ -363,6 +373,14 @@ export class SwarmController {
   sessionInterrupt(params) { return this.sessions.control('interrupt', params); }
   sessionHistory(params) { return this.sessions.history(params); }
   uiSession(params) { return this.sessions.ui(params); }
+  arenaStart(params) { return this.arenas.start(params); }
+  arenaClaimWorktree(params) { return this.arenas.claimWorktree(params); }
+  arenaSubmit(params) { return this.arenas.submit(params); }
+  arenaWait(params) { return this.arenas.wait(params); }
+  arenaPacket(params) { return this.arenas.packet(params); }
+  arenaVerdict(params) { return this.arenas.verdict(params); }
+  arenaLand(params) { return this.arenas.land(params); }
+  arenaCleanup(params) { return this.arenas.cleanup(params); }
   async turnPage(threadId, cursor) {
     return (await this.#ensureClient()).request('thread/items/list',
       { threadId, cursor, limit: 50, sortDirection: 'desc', deferImages: true }, 12000);

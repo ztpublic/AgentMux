@@ -1,16 +1,29 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { sanitizeName, validateSwarmId } from './state-store.mjs';
 
 const run = promisify(execFile);
-const identity = ['-c', 'user.name=Codex Swarm', '-c', 'user.email=codex-swarm@local'];
+const defaultIdentity = ['-c', 'user.name=Codex Swarm', '-c', 'user.email=codex-swarm@local'];
 const statusArgs = ['status', '--short', '--untracked-files=all'];
 
 async function git(cwd, ...args) {
   const { stdout } = await run('git', args, { cwd, maxBuffer: 10 * 1024 * 1024, timeout: 30000 });
   return stdout.replace(/\n$/, '');
+}
+
+async function gitWithEnv(cwd, extraEnv, ...args) {
+  const { stdout } = await run('git', args, {
+    cwd, env: { ...process.env, ...extraEnv }, maxBuffer: 10 * 1024 * 1024, timeout: 30000,
+  });
+  return stdout.replace(/\n$/, '');
+}
+
+async function gitRaw(cwd, ...args) {
+  const { stdout } = await run('git', args, { cwd, maxBuffer: 10 * 1024 * 1024, timeout: 30000 });
+  return stdout;
 }
 
 async function optionalRef(cwd, ...args) {
@@ -121,16 +134,138 @@ export async function getWorktreeDiff({ worktreeRoot, baseCommit, maxBytes = 150
     diff.truncated = patch.truncated;
     remaining -= separator.length + Buffer.byteLength(patch.diffText);
   }
-  const filesChanged = new Set([...paths.split('\0').filter(Boolean), ...untrackedFiles]).size;
+  const changedFiles = [...new Set([...paths.split('\0').filter(Boolean), ...untrackedFiles])];
+  const filesChanged = changedFiles.length;
   const listing = untrackedFiles.length ? 'Untracked files:\n' + untrackedFiles.map(f => '  ' + f).join('\n') : '';
   const statText = [stat, listing].filter(Boolean).join('\n');
-  return { hasChanges: filesChanged > 0 || !!statusShort, filesChanged, statusShort, statText, untrackedFiles, ...diff };
+  return { hasChanges: filesChanged > 0 || !!statusShort, filesChanged, changedFiles, statusShort, statText, untrackedFiles, ...diff };
 }
 
-export async function mergeWorktree({ repoRoot, worktreeRoot, branchName, baseCommit, workerName, strategy = 'squash' }) {
+function safeRelPath(relPath) {
+  if (typeof relPath !== 'string' || !relPath || path.isAbsolute(relPath)) {
+    throw new Error(`Invalid relative path in worktree snapshot: ${relPath}`);
+  }
+  const parts = relPath.split('/');
+  if (parts.some(seg => seg === '' || seg === '.' || seg === '..' || seg === '.git')) {
+    throw new Error(`Unsafe path in worktree snapshot: ${relPath}`);
+  }
+  return relPath;
+}
+
+function pruneEmptyParents(dir, stopAt) {
+  let current = dir;
+  while (current !== stopAt && current.startsWith(stopAt + path.sep)) {
+    try {
+      fs.rmdirSync(current);
+    } catch (error) {
+      if (['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) break;
+      throw error;
+    }
+    current = path.dirname(current);
+  }
+}
+
+export async function createWorktreeAt({ repoRoot, worktreeRoot, branchName, baseCommit, relativeSubdir = '' }) {
+  checkRef(branchName);
+  checkRef(baseCommit);
+  fs.mkdirSync(path.dirname(worktreeRoot), { recursive: true, mode: 0o700 });
+  await git(repoRoot, 'worktree', 'add', '-b', branchName, '--', worktreeRoot, baseCommit);
+  const workerCwd = relativeSubdir ? path.join(worktreeRoot, relativeSubdir) : worktreeRoot;
+  return { repoRoot, worktreeRoot, workerCwd, branchName, baseCommit };
+}
+
+export async function snapshotWorktreeChanges({
+  sourceDir,
+  targetWorktreeRoot,
+  baseCommit,
+  commitMessage,
+  commitDate,
+  authorName = 'Arena Candidate',
+  authorEmail = 'candidate@local',
+}) {
+  checkRef(baseCommit);
+  const sourceTop = await git(sourceDir, 'rev-parse', '--show-toplevel');
+  await git(sourceTop, 'rev-parse', '--verify', `${baseCommit}^{commit}`);
+  const [rawNameStatus, rawUntracked] = await Promise.all([
+    gitRaw(sourceTop, 'diff', '--no-renames', '--name-status', '-z', baseCommit, '--'),
+    gitRaw(sourceTop, 'ls-files', '--others', '--exclude-standard', '-z'),
+  ]);
+
+  const deletions = new Set();
+  const copies = new Set();
+  if (rawNameStatus) {
+    const tokens = rawNameStatus.split('\0');
+    if (tokens.at(-1) === '') tokens.pop();
+    for (let i = 0; i + 1 < tokens.length; i += 2) {
+      const status = tokens[i];
+      const rel = safeRelPath(tokens[i + 1]);
+      if (status.startsWith('D')) deletions.add(rel);
+      else copies.add(rel);
+    }
+  }
+  if (rawUntracked) {
+    for (const rel of rawUntracked.split('\0')) {
+      if (rel) copies.add(safeRelPath(rel));
+    }
+  }
+
+  const sourceReal = fs.realpathSync(sourceTop);
+  const targetReal = fs.realpathSync(targetWorktreeRoot);
+  const resolveInside = (root, rel) => {
+    const full = path.resolve(root, rel);
+    if (!full.startsWith(root + path.sep)) throw new Error(`Path escapes worktree root: ${rel}`);
+    return full;
+  };
+
+  for (const rel of deletions) {
+    const dest = resolveInside(targetReal, rel);
+    fs.rmSync(dest, { recursive: true, force: true });
+    pruneEmptyParents(path.dirname(dest), targetReal);
+  }
+  for (const rel of copies) {
+    const src = resolveInside(sourceReal, rel);
+    const dest = resolveInside(targetReal, rel);
+    const stat = fs.lstatSync(src, { throwIfNoEntry: false });
+    fs.rmSync(dest, { recursive: true, force: true });
+    if (!stat) continue;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    if (stat.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(src), dest);
+    } else if (stat.isFile()) {
+      fs.copyFileSync(src, dest);
+      fs.chmodSync(dest, stat.mode & 0o777);
+    }
+  }
+
+  const dirty = await git(targetReal, ...statusArgs);
+  if (!dirty) return { hasChanges: false, commitSha: null };
+  if (!commitMessage) return { hasChanges: true, commitSha: null };
+
+  await git(targetReal, 'add', '-A', '--', '.');
+  const commitEnv = commitDate ? { GIT_AUTHOR_DATE: commitDate, GIT_COMMITTER_DATE: commitDate } : {};
+  await gitWithEnv(
+    targetReal,
+    commitEnv,
+    '-c', `user.name=${authorName}`,
+    '-c', `user.email=${authorEmail}`,
+    '-c', 'commit.gpgsign=false',
+    '-c', `core.hooksPath=${os.devNull}`,
+    'commit', '-m', commitMessage,
+  );
+  const commitSha = await git(targetReal, 'rev-parse', 'HEAD');
+  return { hasChanges: true, commitSha };
+}
+
+export async function mergeWorktree({
+  repoRoot, worktreeRoot, branchName, baseCommit, workerName, strategy = 'squash',
+  authorName, authorEmail, commitMessage, mergeMessage,
+}) {
   if (!['squash', 'merge', 'cherry-pick'].includes(strategy)) throw new Error(`Unsupported merge strategy: ${strategy}`);
   checkRef(branchName);
   checkRef(baseCommit);
+  const identity = authorName && authorEmail
+    ? ['-c', `user.name=${authorName}`, '-c', `user.email=${authorEmail}`]
+    : defaultIdentity;
   if (await git(worktreeRoot, 'branch', '--show-current') !== branchName) {
     throw new Error(`Expected worker branch ${branchName}. Check the worktree before merging.`);
   }
@@ -141,7 +276,8 @@ export async function mergeWorktree({ repoRoot, worktreeRoot, branchName, baseCo
   await checkSource();
   if (await git(worktreeRoot, ...statusArgs)) {
     await git(worktreeRoot, 'add', '-A', '--', '.');
-    await git(worktreeRoot, ...identity, 'commit', '-m', `codex-swarm(${workerName}): worktree changes`);
+    await git(worktreeRoot, ...identity, '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${os.devNull}`,
+      'commit', '-m', commitMessage || `codex-swarm(${workerName}): worktree changes`);
     await checkSource();
   }
   const statText = await git(repoRoot, 'diff', '--stat', baseCommit, branchName, '--');
@@ -150,7 +286,7 @@ export async function mergeWorktree({ repoRoot, worktreeRoot, branchName, baseCo
     await git(repoRoot, ...identity, 'merge', '--squash', branchName);
     note = 'Review the staged changes and commit them in the source repository.';
   } else if (strategy === 'merge') {
-    await git(repoRoot, ...identity, 'merge', '--no-ff', branchName, '-m', `Merge codex-swarm worker ${workerName}`);
+    await git(repoRoot, ...identity, 'merge', '--no-ff', branchName, '-m', mergeMessage || `Merge codex-swarm worker ${workerName}`);
     note = 'Merged the worker branch into the current branch.';
   } else if (await git(repoRoot, 'rev-list', '-1', `${baseCommit}..${branchName}`)) {
     await git(repoRoot, ...identity, 'cherry-pick', `${baseCommit}..${branchName}`);
@@ -161,14 +297,28 @@ export async function mergeWorktree({ repoRoot, worktreeRoot, branchName, baseCo
   return { merged: true, strategy, branchName, statText, note };
 }
 
-export async function cleanupWorktree({ repoRoot, worktreeRoot, branchName, deleteBranch = true }) {
+export async function cleanupWorktree({ repoRoot, worktreeRoot, branchName, deleteBranch = true, bestEffort = false }) {
   if (deleteBranch) checkRef(branchName);
-  await git(repoRoot, 'worktree', 'remove', '--force', '--', worktreeRoot);
-  if (deleteBranch) await git(repoRoot, 'branch', '-D', '--', branchName);
+  try {
+    await git(repoRoot, 'worktree', 'remove', '--force', '--', worktreeRoot);
+  } catch (error) {
+    if (!bestEffort) throw error;
+    fs.rmSync(worktreeRoot, { recursive: true, force: true });
+    await git(repoRoot, 'worktree', 'prune').catch(() => {});
+  }
+  let branchDeleted = false;
+  if (deleteBranch) {
+    try {
+      await git(repoRoot, 'branch', '-D', '--', branchName);
+      branchDeleted = true;
+    } catch (error) {
+      if (!bestEffort) throw error;
+    }
+  }
   try {
     fs.rmdirSync(path.dirname(worktreeRoot));
   } catch (error) {
     if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
   }
-  return { removed: true, branchName, branchDeleted: deleteBranch };
+  return { removed: true, branchName, branchDeleted };
 }
