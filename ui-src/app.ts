@@ -33,7 +33,6 @@ type Snapshot = {
   dashboardView?: DashboardView;
   hostConversationId?: string; scopeFromSwarm?: boolean;
   archiveCount?: number; archiveWarning?: string;
-  newSessionSpeed?: { fast: boolean; token: string };
   desktop?: { sidecarReady: boolean; sessions: Session[] };
   managedSessions?: Session[];
   sessionWarning?: string; sessionPage?: number; sessionPages?: number; sessionCount?: number;
@@ -603,18 +602,18 @@ function archiveClick(target: HTMLElement) {
 
 const savingSpeed = new Set<string>();
 
-function speedSwitch(session?: Session) {
-  if (session?.source === 'desktop') {
+function speedSwitch(session: Session) {
+  if (session.source === 'desktop') {
     return '<span class="desktop-speed" title="Change speed in Codex Desktop">Speed in Desktop</span>';
   }
-  const fast = session ? session.control?.nextFast : snapshot.newSessionSpeed?.fast;
+  const fast = session.control?.nextFast;
   if (fast == null) return '';
-  const id = session?.threadId ?? '';
+  const id = session.threadId;
   const saving = savingSpeed.has(id);
-  const pending = session?.control?.speedPending;
-  const scope = session ? 'from the next turn of this session' : 'for new plugin sessions across all bots';
+  const pending = session.control?.speedPending;
+  const scope = 'from the next turn of this session';
   const hint = 'Use ' + (fast ? 'Standard' : 'Fast') + ' ' + scope + '. Fast uses more credits.';
-  const disabled = session && (!session.turnId || session.status === 'starting');
+  const disabled = !session.turnId || session.status === 'starting';
   return `<button type="button" role="switch" class="speed" data-speed="${html(id)}" data-key="speed-${html(id)}"
     aria-label="Fast ${scope}" aria-checked="${fast}" aria-busy="${saving}" ${disabled ? 'disabled' : ''}
     title="${disabled ? 'Wait for this turn to start.' : hint}">
@@ -622,21 +621,17 @@ function speedSwitch(session?: Session) {
 }
 
 async function changeSpeed(threadId: string) {
-  if (savingSpeed.has(threadId)) return;
-  const session = threadId ? snapshot.managedSessions?.find(s => s.threadId === threadId) : undefined;
-  const item = threadId ? session?.control : snapshot.newSessionSpeed;
-  const fast = threadId ? session?.control?.nextFast : snapshot.newSessionSpeed?.fast;
-  if (!item?.token || fast == null) return;
-  const args = session ? { action: 'speed', threadId, expectedTurnId: session.turnId, hostConversationId }
-    : { action: 'defaultSpeed' };
+  if (!threadId || savingSpeed.has(threadId)) return;
+  const session = snapshot.managedSessions?.find(s => s.threadId === threadId);
+  const item = session?.control;
+  const fast = item?.nextFast;
+  if (!session || !item?.token || fast == null) return;
   savingSpeed.add(threadId);
   render();
   try {
-    await call('ui_session', { ...args, token: item.token, fast: !fast });
+    await call('ui_session', { action: 'speed', threadId, expectedTurnId: session.turnId, hostConversationId, token: item.token, fast: !fast });
     ++revision;
-    const label = fast ? 'Standard' : 'Fast';
-    notify(session ? label + ' starting next turn.' : label + ' for new sessions across all bots.');
-    if (!session) settings.refresh();
+    notify((fast ? 'Standard' : 'Fast') + ' starting next turn.');
   } catch (error) {
     notify(errorText(error), true);
   } finally {
@@ -820,8 +815,6 @@ function render() {
   const context = el('swarm-context');
   context.textContent = swarm ? [swarm.workspace.split('/').filter(Boolean).at(-1), workers.length + (workers.length === 1 ? ' worker' : ' workers')].join(' · ') : '';
   context.title = swarm?.workspace || '';
-  el('new-speed').hidden = snapshot.newSessionSpeed?.fast == null;
-  update('new-speed', snapshot.newSessionSpeed ? '<span>New sessions</span>' + speedSwitch() : '');
   el('usage').hidden = !swarm;
   selector.title = swarm?.title || 'Select swarm';
   const total = workers.reduce((sum, w) => sum + tokens(w), 0);
@@ -883,7 +876,7 @@ function selectWorker(name: string) {
 function resetSwarm(id: string) {
   if (swarmId === id) return;
   swarmId = id;
-  snapshot = { swarms: snapshot.swarms, newSessionSpeed: snapshot.newSessionSpeed };
+  snapshot = { swarms: snapshot.swarms };
   workers = [];
   messages = [];
   selectWorker('');
@@ -1035,7 +1028,7 @@ function switchPanel(next: DashboardView, target?: string) {
     tab = 'overview';
     resetSwarm(target);
   }
-  snapshot = { swarms: snapshot.swarms, newSessionSpeed: snapshot.newSessionSpeed };
+  snapshot = { swarms: snapshot.swarms };
   workers = [];
   messages = [];
   render();

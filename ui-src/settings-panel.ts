@@ -280,7 +280,11 @@ export function settingsPanel(request: Request, onChanged: () => void) {
     } catch (error) {
       if (generation !== epoch) return;
       const msg = errorText(error);
-      report(msg.includes('Unknown tool') ? 'Restart the MCP server to enable plugin settings.' : msg, true);
+      report(msg.includes('Unknown tool')
+        ? 'Restart the MCP server to enable plugin settings.'
+        : msg.includes('Unknown method')
+          ? 'An older Codex Swarm daemon is still running. Wait for active workers to finish or restart the daemon, then reopen settings.'
+          : msg, true);
       render();
     }
   }

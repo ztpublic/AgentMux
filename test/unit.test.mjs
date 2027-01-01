@@ -1363,3 +1363,74 @@ test('settingsPanel renders schema controls, saves Fast mode, handles conflicts 
   assert.match(get('settings-content').innerHTML, /data-setting-value="true" disabled/);
   assert.doesNotMatch(get('settings-content').innerHTML, /data-setting-value="null" disabled/);
 });
+
+test('DaemonClient upgrades an idle stale daemon automatically without disturbing a busy daemon', async t => {
+  const { spawn } = await import('node:child_process');
+  const { dataDir, root } = temporary(t);
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const fakeScript = path.join(root, 'fake-old-daemon.mjs');
+  const busyFlag = path.join(root, 'busy');
+  fs.writeFileSync(fakeScript, `
+    import fs from 'node:fs';
+    import net from 'node:net';
+    import path from 'node:path';
+    const dataDir = process.argv[2];
+    const busyFlag = process.argv[3];
+    const sock = path.join(dataDir, 'daemon.sock');
+    const pidFile = path.join(dataDir, 'daemon.pid');
+    const server = net.createServer(socket => {
+      socket.setEncoding('utf8');
+      let buf = '';
+      socket.on('data', chunk => {
+        const lines = (buf + chunk).split('\\n');
+        buf = lines.pop();
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const { id, method } = JSON.parse(line);
+          if (method === 'health') {
+            const activeWorkers = fs.existsSync(busyFlag) ? 1 : 0;
+            socket.write(JSON.stringify({ id, result: { ok: true, pid: process.pid, activeWorkers } }) + '\\n');
+          } else {
+            socket.write(JSON.stringify({ id, error: { code: -32601, message: 'Unknown method: ' + method } }) + '\\n');
+          }
+        }
+      });
+    });
+    fs.writeFileSync(pidFile, String(process.pid) + '\\n');
+    server.listen(sock);
+    const stop = () => {
+      server.close();
+      fs.rmSync(sock, { force: true });
+      fs.rmSync(pidFile, { force: true });
+      process.exit(0);
+    };
+    process.once('SIGTERM', stop);
+  `);
+
+  // Start the fake older daemon in busy mode (activeWorkers: 1).
+  fs.writeFileSync(busyFlag, '1');
+  const old = spawn(process.execPath, [fakeScript, dataDir, busyFlag], { stdio: 'ignore' });
+  t.after(() => { try { old.kill('SIGKILL'); } catch {} });
+  for (let i = 0; i < 100 && !fs.existsSync(path.join(dataDir, 'daemon.sock')); i++) await sleep(20);
+
+  const client = new DaemonClient({ dataDir });
+  t.after(async () => {
+    client.close();
+    await stopDaemon(dataDir);
+  });
+
+  // While busy, the client must NOT kill the older daemon.
+  const busyHealth = await client.call('health');
+  assert.equal(busyHealth.pid, old.pid);
+  assert.equal(busyHealth.activeWorkers, 1);
+  await assert.rejects(client.call('uiSettings', { action: 'read' }), /Unknown method: uiSettings/);
+  assert.equal(old.exitCode, null);
+
+  // Once idle, the next call upgrades seamlessly to the current daemon.
+  fs.rmSync(busyFlag, { force: true });
+  const settings = await client.call('uiSettings', { action: 'read' });
+  assert.equal(settings.schemaVersion, SETTINGS_SCHEMA_VERSION);
+  const upgraded = await client.call('health');
+  assert.notEqual(upgraded.pid, old.pid);
+  assert.ok(upgraded.fingerprint);
+});

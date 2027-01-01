@@ -1,17 +1,20 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { atomicWrite, getConfig, resolveDataDir } from './lib/config.mjs';
+import { daemonFingerprint } from './lib/daemon-client.mjs';
 import { StateStore } from './lib/state-store.mjs';
 import { SwarmController } from './lib/controller.mjs';
 
 const dataDir = path.resolve(resolveDataDir());
 const config = getConfig();
+const fingerprint = daemonFingerprint(fileURLToPath(import.meta.url));
 const socketPath = path.join(dataDir, 'daemon.sock');
 const pidPath = path.join(dataDir, 'daemon.pid');
 const store = new StateStore(dataDir, config);
 const methods = new Set([
-  'health', 'swarmCreate', 'swarmStatus', 'workerSpawn', 'workerWait', 'workerSteer',
+  'health', 'drainIfIdle', 'swarmCreate', 'swarmStatus', 'workerSpawn', 'workerWait', 'workerSteer',
   'workerFork', 'workerResult', 'workerCancel', 'workerWorktree', 'boardPost', 'boardRead',
   'codexReview', 'uiSnapshot', 'uiOpenSession', 'uiSettings', 'uiWorkerDetail',
   'swarmAddSession', 'swarmRemoveSession', 'sessionWorktree',
@@ -90,6 +93,13 @@ async function dispatch(line) {
   inFlight++;
   lastActivity = Date.now();
   try {
+    if (method === 'health') return { id, result: { ...controller.health(), fingerprint } };
+    if (method === 'drainIfIdle') {
+      const status = controller.health();
+      const idle = !stopping && inFlight === 1 && !status.activeWorkers && !controller.waiters.size;
+      if (idle) setImmediate(shutdown);
+      return { id, result: { draining: idle, pid: process.pid, activeWorkers: status.activeWorkers } };
+    }
     return { id, result: await controller[method](params) };
   } catch (error) {
     return { id, error: { code: error.code ?? -32000, message: error.message } };
