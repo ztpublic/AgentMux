@@ -1,0 +1,29 @@
+{
+  "name": "agent-mux-antigravity",
+  "version": "0.1.0",
+  "description": "Antigravity plugin for AgentMux: multiplex and orchestrate external coding agents (starting with OpenAI Codex) with session bridging, parallel swarms, a shared board, Git worktree isolation, blind Arena evaluation, adversarial review, and a live MCP App dashboard.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/ztpublic/agent-mux#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ztpublic/agent-mux.git",
+    "directory": "plugins/antigravity"
+  },
+  "bugs": {
+    "url": "https://github.com/ztpublic/agent-mux/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build:ui": "node ui-src/build.mjs",
+    "test": "node --test test/unit.test.mjs test/session-bridge.test.mjs test/arena.test.mjs",
+    "test:live": "node --test test/live-integration.test.mjs",
+    "validate": "agy plugin validate . --strict --json"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^1.0.0",
+    "esbuild": "^0.25.0"
+  }
+}

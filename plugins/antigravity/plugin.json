@@ -1,0 +1,30 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agent-mux",
+  "displayName": "AgentMux",
+  "version": "0.1.0",
+  "description": "Multiplex and orchestrate external coding agents (starting with OpenAI Codex, designed for Claude Code and Grok) from Antigravity, with session bridging, parallel swarms, a shared mention board, Git worktree isolation, blind cross-model Arena evaluation, adversarial code review, and a live MCP App dashboard.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "/mux-bot Watch a Codex Desktop thread and notify me when its turn ends",
+    "/mux-swarm Split this feature across parallel workers with a dedicated verifier",
+    "/mux-review Run an independent adversarial code review of my uncommitted changes"
+  ],
+  "disabled": false,
+  "author": {
+    "name": "ztpublic",
+    "url": "https://github.com/ztpublic"
+  },
+  "homepage": "https://github.com/ztpublic/agent-mux#readme",
+  "repository": "https://github.com/ztpublic/agent-mux",
+  "license": "MIT",
+  "keywords": [
+    "agent-mux",
+    "multi-agent",
+    "codex",
+    "swarm",
+    "arena",
+    "orchestration",
+    "code-review"
+  ]
+}

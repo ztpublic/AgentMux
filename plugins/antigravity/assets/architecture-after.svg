@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650" role="img" aria-labelledby="title desc">
+  <title id="title">After · A session can work alone or join a Swarm</title>
+  <desc id="desc">Antigravity can start a session or attach an existing Codex Desktop thread. Board roles are optional. A Sidecar notifies the originating conversation about background work. Foreground Swarms can still wait.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #162d45 }
+    .kicker { font-size: 17px; font-weight: 700; letter-spacing: 1.8px; fill: #006c60 }
+    .headline { font-size: 36px; font-weight: 700; letter-spacing: -.7px }
+    .body { font-size: 20px; fill: #40556d }
+    .heading { font-size: 19px; font-weight: 650; fill: #006c60 }
+    .name { font-size: 22px; font-weight: 650 }
+    .code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 16.5px; fill: #3c536c }
+    .box { fill: white; stroke: #cbd8e5; stroke-width: 1.4 }
+    .focus { fill: #e3f6f1; stroke: #64b6a7 }
+    .arrow { fill: none; stroke: #006c60; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round }
+    .foot { fill: #fff; font-size: 19px }
+  </style>
+  <rect width="1200" height="650" rx="20" fill="#f5f8fc"/>
+  <rect x="44" y="30" width="10" height="17" rx="3" fill="#006c60"/>
+  <text x="67" y="45" class="kicker">AGENTMUX  /  ARCHITECTURE</text>
+  <text x="1156" y="45" text-anchor="end" class="kicker">AFTER</text>
+  <text x="44" y="94" class="headline">A session can work alone or join a Swarm</text>
+  <text x="44" y="131" class="body">Keep the same thread across tasks. Give it a Board role when teammates need to coordinate.</text>
+  <path d="M44 157H1156" stroke="#d3deea"/>
+  <text x="44" y="193" class="heading">01&#x2002;Antigravity</text>
+  <text x="462" y="193" class="heading">02&#x2002;Local plugin</text>
+  <text x="824" y="193" class="heading">03&#x2002;Codex</text>
+  <g transform="translate(0 210)">
+    <rect class="box" x="44" width="360" height="100" rx="14"/>
+    <text x="64" y="41" class="name">Start or attach</text>
+    <text x="64" y="74" class="code">session_create · session_attach</text>
+    <rect class="box focus" x="462" width="304" height="100" rx="14"/>
+    <text x="482" y="41" class="name">Session registry</text>
+    <text x="482" y="74" class="body">Track thread and project</text>
+    <rect class="box" x="824" width="332" height="100" rx="14"/>
+    <text x="844" y="41" class="name">New or existing thread</text>
+    <text x="844" y="74" class="body">Plugin or Codex Desktop</text>
+    <path class="arrow" d="M416 50H450m-10-8 10 8-10 8M778 50H812m-10-8 10 8-10 8"/>
+  </g>
+  <g transform="translate(0 330)">
+    <rect class="box" x="44" width="360" height="100" rx="14"/>
+    <text x="64" y="41" class="name">Add a team role</text>
+    <text x="64" y="74" class="code">swarm_add_session</text>
+    <rect class="box focus" x="462" width="304" height="100" rx="14"/>
+    <text x="482" y="41" class="name">Optional Swarm Board</text>
+    <text x="482" y="74" class="body">Route mentions by role</text>
+    <rect class="box" x="824" width="332" height="100" rx="14"/>
+    <text x="844" y="41" class="name">Same thread</text>
+    <text x="844" y="74" class="body">Native tools or bot relay</text>
+    <path class="arrow" d="M416 50H450m-10-8 10 8-10 8M778 50H812m-10-8 10 8-10 8"/>
+  </g>
+  <g transform="translate(0 450)">
+    <rect class="box" x="44" width="360" height="100" rx="14"/>
+    <text x="64" y="41" class="name">Notify the original bot</text>
+    <text x="64" y="74" class="body">Fetch the result by turn ID</text>
+    <rect class="box focus" x="462" width="304" height="100" rx="14"/>
+    <text x="482" y="41" class="name">Background Sidecar</text>
+    <text x="482" y="74" class="code">agentapi send-message</text>
+    <rect class="box" x="824" width="332" height="100" rx="14"/>
+    <text x="844" y="41" class="name">Turn ends</text>
+    <text x="844" y="74" class="body">Plugin event or local rollout</text>
+    <path class="arrow" d="M450 50H416m10-8-10 8 10 8M812 50H778m10-8-10 8 10 8"/>
+  </g>
+  <rect x="44" y="573" width="1112" height="56" rx="12" fill="#172e47"/>
+  <text x="65" y="608" class="foot" font-weight="650">Foreground</text>
+  <path d="M201 588v26" stroke="#7390a9"/>
+  <text x="224" y="608" class="foot">Existing Swarms keep their Stop hook, worker_wait and worker_result.</text>
+</svg>

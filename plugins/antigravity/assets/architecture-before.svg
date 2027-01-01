@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="650" viewBox="0 0 1200 650" role="img" aria-labelledby="title desc">
+  <title id="title">Before · Every worker belongs to a Swarm</title>
+  <desc id="desc">Antigravity starts a worker in a new or existing Swarm. The Board routes mentions to workers. A turn event updates the worker state so the waiting coordinator can collect the result.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill: #162d45 }
+    .kicker { font-size: 17px; font-weight: 700; letter-spacing: 1.8px; fill: #975009 }
+    .headline { font-size: 36px; font-weight: 700; letter-spacing: -.7px }
+    .body { font-size: 20px; fill: #40556d }
+    .heading { font-size: 19px; font-weight: 650; fill: #975009 }
+    .name { font-size: 22px; font-weight: 650 }
+    .code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 16.5px; fill: #3c536c }
+    .box { fill: white; stroke: #cbd8e5; stroke-width: 1.4 }
+    .focus { fill: #fff3df; stroke: #dba563 }
+    .arrow { fill: none; stroke: #975009; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round }
+    .foot { fill: #fff; font-size: 19px }
+  </style>
+  <rect width="1200" height="650" rx="20" fill="#f5f8fc"/>
+  <rect x="44" y="30" width="10" height="17" rx="3" fill="#975009"/>
+  <text x="67" y="45" class="kicker">AGENTMUX  /  ARCHITECTURE</text>
+  <text x="1156" y="45" text-anchor="end" class="kicker">BEFORE</text>
+  <text x="44" y="94" class="headline">Every worker belongs to a Swarm</text>
+  <text x="44" y="131" class="body">Even a single assignment uses a Swarm. Its coordinator stays active to collect the result.</text>
+  <path d="M44 157H1156" stroke="#d3deea"/>
+  <text x="44" y="193" class="heading">01&#x2002;Antigravity</text>
+  <text x="462" y="193" class="heading">02&#x2002;Local plugin</text>
+  <text x="824" y="193" class="heading">03&#x2002;Codex</text>
+  <g transform="translate(0 210)">
+    <rect class="box" x="44" width="360" height="100" rx="14"/>
+    <text x="64" y="41" class="name">Delegate a task</text>
+    <text x="64" y="74" class="code">worker_spawn</text>
+    <rect class="box focus" x="462" width="304" height="100" rx="14"/>
+    <text x="482" y="41" class="name">Swarm roster</text>
+    <text x="482" y="74" class="body">Select or create a Swarm</text>
+    <rect class="box" x="824" width="332" height="100" rx="14"/>
+    <text x="844" y="41" class="name">New worker thread</text>
+    <text x="844" y="74" class="body">Run through app-server</text>
+    <path class="arrow" d="M416 50H450m-10-8 10 8-10 8M778 50H812m-10-8 10 8-10 8"/>
+  </g>
+  <g transform="translate(0 330)">
+    <rect class="box" x="44" width="360" height="100" rx="14"/>
+    <text x="64" y="41" class="name">Coordinate peers</text>
+    <text x="64" y="74" class="code">board_post</text>
+    <rect class="box focus" x="462" width="304" height="100" rx="14"/>
+    <text x="482" y="41" class="name">Shared Board</text>
+    <text x="482" y="74" class="body">Route mentions by name</text>
+    <rect class="box" x="824" width="332" height="100" rx="14"/>
+    <text x="844" y="41" class="name">Native Board tools</text>
+    <text x="844" y="74" class="body">Read, reply and report</text>
+    <path class="arrow" d="M416 50H450m-10-8 10 8-10 8M778 50H812m-10-8 10 8-10 8"/>
+  </g>
+  <g transform="translate(0 450)">
+    <rect class="box" x="44" width="360" height="100" rx="14"/>
+    <text x="64" y="41" class="name">Collect the result</text>
+    <text x="64" y="74" class="code">worker_wait · worker_result</text>
+    <rect class="box focus" x="462" width="304" height="100" rx="14"/>
+    <text x="482" y="41" class="name">Worker state</text>
+    <text x="482" y="74" class="body">Record status and handoff</text>
+    <rect class="box" x="824" width="332" height="100" rx="14"/>
+    <text x="844" y="41" class="name">Worker turn ends</text>
+    <text x="844" y="74" class="code">turn/completed</text>
+    <path class="arrow" d="M450 50H416m10-8-10 8 10 8M812 50H778m10-8-10 8 10 8"/>
+  </g>
+  <rect x="44" y="573" width="1112" height="56" rx="12" fill="#172e47"/>
+  <text x="65" y="608" class="foot" font-weight="650">Foreground</text>
+  <path d="M201 588v26" stroke="#7390a9"/>
+  <text x="224" y="608" class="foot">The Stop hook keeps the conversation active until its workers finish.</text>
+</svg>
