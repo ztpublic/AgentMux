@@ -4,13 +4,13 @@
   "private": true,
   "description": "AgentMux — multi-agent multiplexer plugins for orchestrating external coding agents (OpenAI Codex, Claude Code, Grok, and more) across Antigravity and other agent hosts.",
   "license": "MIT",
-  "homepage": "https://github.com/ztpublic/agent-mux#readme",
+  "homepage": "https://github.com/ztpublic/AgentMux#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ztpublic/agent-mux.git"
+    "url": "https://github.com/ztpublic/AgentMux.git"
   },
   "bugs": {
-    "url": "https://github.com/ztpublic/agent-mux/issues"
+    "url": "https://github.com/ztpublic/AgentMux/issues"
   },
   "engines": {
     "node": ">=20.0.0"

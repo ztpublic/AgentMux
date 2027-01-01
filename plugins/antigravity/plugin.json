@@ -15,8 +15,8 @@
     "name": "ztpublic",
     "url": "https://github.com/ztpublic"
   },
-  "homepage": "https://github.com/ztpublic/agent-mux#readme",
-  "repository": "https://github.com/ztpublic/agent-mux",
+  "homepage": "https://github.com/ztpublic/AgentMux#readme",
+  "repository": "https://github.com/ztpublic/AgentMux",
   "license": "MIT",
   "keywords": [
     "agent-mux",

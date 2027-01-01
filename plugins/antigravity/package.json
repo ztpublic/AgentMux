@@ -4,14 +4,14 @@
   "description": "Antigravity plugin for AgentMux: multiplex and orchestrate external coding agents (starting with OpenAI Codex) with session bridging, parallel swarms, a shared board, Git worktree isolation, blind Arena evaluation, adversarial review, and a live MCP App dashboard.",
   "type": "module",
   "license": "MIT",
-  "homepage": "https://github.com/ztpublic/agent-mux#readme",
+  "homepage": "https://github.com/ztpublic/AgentMux#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ztpublic/agent-mux.git",
+    "url": "https://github.com/ztpublic/AgentMux.git",
     "directory": "plugins/antigravity"
   },
   "bugs": {
-    "url": "https://github.com/ztpublic/agent-mux/issues"
+    "url": "https://github.com/ztpublic/AgentMux/issues"
   },
   "engines": {
     "node": ">=20.0.0"

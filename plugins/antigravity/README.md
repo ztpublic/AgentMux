@@ -59,7 +59,7 @@ Antigravity (Gemini Coordinator)
 #### One-command install (Antigravity CLI)
 
 ```bash
-agy plugin install https://github.com/ztpublic/agent-mux/tree/main/plugins/antigravity
+agy plugin install https://github.com/ztpublic/AgentMux/tree/main/plugins/antigravity
 ```
 
 #### Local checkout install
@@ -74,7 +74,7 @@ agy plugin install "$PWD"
 #### Manual install (App or CLI)
 
 ```bash
-git clone https://github.com/ztpublic/agent-mux.git /tmp/agent-mux
+git clone https://github.com/ztpublic/AgentMux.git /tmp/agent-mux
 cp -R /tmp/agent-mux/plugins/antigravity ~/.gemini/config/plugins/agent-mux
 ```
 

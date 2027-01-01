@@ -27,7 +27,7 @@ agy plugin install "$PWD/plugins/antigravity"
 ### Install from GitHub
 
 ```bash
-agy plugin install https://github.com/ztpublic/agent-mux/tree/main/plugins/antigravity
+agy plugin install https://github.com/ztpublic/AgentMux/tree/main/plugins/antigravity
 ```
 
 ## Development
