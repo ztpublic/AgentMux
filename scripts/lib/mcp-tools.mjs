@@ -148,6 +148,10 @@ export const TOOLS = [
     { ...question, token: string, message: string, cursor: string, answers: list, requestId: string,
       expectedTurnId: string, fast: flag, action: choice('history', 'send', 'steer', 'interrupt', 'question', 'answer', 'speed', 'defaultSpeed') },
     ['token', 'action'], appOnly),
+  tool('ui_settings', 'uiSettings', 'Read, update, or reset persistent plugin settings.', {
+    action: choice('read', 'update', 'reset'), token: string, expectedRevision: string,
+    patch: { type: 'object' }, key: string, section: string,
+  }, ['action'], appOnly),
   tool('ui_worker_detail', 'uiWorkerDetail', 'Load handoff, logs, events and diff.',
     { ...worker, tailLines: count }, ['swarmId', 'name'], appOnly),
   tool('ui_steer', 'workerSteer', 'Guide the selected worker.', steer, ['swarmId', 'name', 'message'], appOnly),
@@ -171,6 +175,7 @@ function validate({ required, properties }, args) {
       continue;
     }
     const valid = field.type === 'array' ? Array.isArray(value) && value.every(item => typeof item === 'string')
+      : field.type === 'object' ? Boolean(value && typeof value === 'object' && !Array.isArray(value))
       : field.type === 'integer' ? Number.isSafeInteger(value) && value >= field.minimum && value <= (field.maximum ?? Infinity)
       : typeof value === field.type;
     if (!valid) throw new Error(`Invalid ${key}. Expected ${field.type}${field.maximum ? ' up to ' + field.maximum : ''}.`);
@@ -222,6 +227,7 @@ function compact(data) {
 }
 
 function summary(method, args, data) {
+  if (method === 'uiSettings') return `Plugin settings (${args.action}).`;
   if (method.startsWith('session') || method === 'swarmAddSession' || method === 'swarmRemoveSession') return JSON.stringify(data);
   const swarm = data.swarm ?? data;
   const id = swarm.swarmId ?? args.swarmId;

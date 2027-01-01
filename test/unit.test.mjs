@@ -20,6 +20,7 @@ import { DaemonClient } from '../scripts/lib/daemon-client.mjs';
 import { callTool } from '../scripts/lib/mcp-tools.mjs';
 import { dispatchPolicy, memoryPolicy } from '../scripts/lib/dispatch-policy.mjs';
 import { memoryRevision, readMemory, writeMemory } from '../scripts/lib/project-memory.mjs';
+import { SettingsStore, SETTINGS_SCHEMA_VERSION } from '../scripts/lib/settings.mjs';
 import { sendNotice } from '../scripts/lib/session-bridge.mjs';
 import {
   checkClosed, checkDashboard, checkDiscovery, conversation, fixture, model, script, startMcp, stopDaemon, waitForWorker,
@@ -948,7 +949,7 @@ async function projectList(rows) {
   }
   runInNewContext(code, {
     document, window, ResizeObserver: class { observe() {} }, clearTimeout: fn => timers.delete(fn),
-    require: () => ({ App, accessLabel: () => '', sessionPanel: () => chat }),
+    require: () => ({ App, accessLabel: () => '', sessionPanel: () => chat, settingsPanel: () => ({ open() {}, refresh() {} }) }),
   });
   await tick();
   async function advance(delay = 1500) {
@@ -1162,4 +1163,203 @@ test('MCP framing counts UTF-8 bytes and respects each request format and notifi
   const response = { jsonrpc: '2.0', id: request.id, result: {} };
   assert.equal(run.stdout, frame(response) + JSON.stringify({ ...response, id: 2 }) + '\n');
   assert.ok(!fs.existsSync(path.join(dataDir, 'daemon.pid')));
+});
+
+test('SettingsStore persists versioned nested settings, validates complex field types, migrates legacy speed, and fails closed on corrupt files', t => {
+  const { dataDir } = temporary(t);
+  const store = new StateStore(dataDir);
+  const legacyPath = path.join(dataDir, 'new-session-speed.json');
+  fs.writeFileSync(legacyPath, JSON.stringify({ fast: true }));
+
+  const sections = [
+    { id: 'codex', title: 'Codex', description: 'Codex defaults' },
+    { id: 'advanced', title: 'Advanced', description: 'Complex settings' },
+  ];
+  const fields = [
+    { key: 'codex.fastMode', section: 'codex', title: 'Fast mode', description: 'Fast tier', type: 'boolean', nullable: true, default: null, appliesTo: 'newSessions' },
+    { key: 'codex.effort', section: 'codex', title: 'Effort', description: 'Effort', type: 'enum', nullable: true, default: null, options: ['xhigh', 'max', 'ultra'], appliesTo: 'newSessions' },
+    {
+      key: 'advanced.retries', section: 'advanced', title: 'Retries', description: 'Retry count', type: 'integer', nullable: false, default: 2,
+      constraints: { min: 0, max: 5 }, appliesTo: 'immediate',
+    },
+    { key: 'advanced.tags', section: 'advanced', title: 'Tags', description: 'Tag list', type: 'stringList', nullable: false, default: [], constraints: { maxItems: 3 }, appliesTo: 'immediate' },
+    {
+      key: 'advanced.rules', section: 'advanced', title: 'Rules', description: 'Nested map', type: 'object', nullable: false, default: {}, appliesTo: 'immediate',
+      validate(value, { values }) {
+        if (value.requireFast && values.codex?.fastMode !== true) throw new Error('Rules require fast mode.');
+      },
+    },
+  ];
+  const settings = new SettingsStore(store, { sections, fields });
+  const initial = settings.snapshot();
+  assert.equal(initial.schemaVersion, SETTINGS_SCHEMA_VERSION);
+  assert.equal(initial.exists, false);
+  assert.equal(initial.values.codex.fastMode, true);
+  assert.equal(initial.effective['codex.fastMode'].customized, true);
+
+  // Nested multi-field patch migrates legacy file and persists clean JSON.
+  const updated = settings.update({
+    token: initial.token,
+    expectedRevision: initial.revision,
+    patch: {
+      codex: { effort: 'max' },
+      advanced: { retries: 4, tags: ['a', 'b'], rules: { requireFast: true } },
+    },
+  });
+  assert.equal(updated.exists, true);
+  assert.ok(!fs.existsSync(legacyPath));
+  assert.deepEqual(updated.values, {
+    codex: { fastMode: true, effort: 'max' },
+    advanced: { retries: 4, tags: ['a', 'b'], rules: { requireFast: true } },
+  });
+
+  // Preserve unknown/future keys when editing settings.json externally and updating again.
+  const disk = json(settings.filePath);
+  disk.settings.futureSection = { enabled: true };
+  fs.writeFileSync(settings.filePath, JSON.stringify(disk, null, 2) + '\n');
+  const reloaded = settings.snapshot();
+  assert.notEqual(reloaded.revision, updated.revision);
+
+  // Stale revision and bad token are rejected; cross-field and schema errors are atomic.
+  assert.throws(() => settings.update({ token: reloaded.token, expectedRevision: updated.revision, patch: { codex: { fastMode: false } } }), /REVISION_CONFLICT/);
+  assert.throws(() => settings.update({ token: 'wrong', expectedRevision: reloaded.revision, patch: { codex: { fastMode: false } } }), /Refresh settings/);
+  assert.throws(() => settings.update({ token: reloaded.token, expectedRevision: reloaded.revision, patch: { advanced: { retries: 9 } } }), /at most 5/);
+  assert.throws(() => settings.update({ token: reloaded.token, expectedRevision: reloaded.revision, patch: { codex: { fastMode: false }, advanced: { rules: { requireFast: true } } } }), /require fast mode/);
+  assert.throws(() => settings.update({ token: reloaded.token, expectedRevision: reloaded.revision, patch: JSON.parse('{"__proto__":{"polluted":true}}') }), /Forbidden/);
+  assert.throws(() => settings.update({ token: reloaded.token, expectedRevision: reloaded.revision, patch: { codex: { fastMode: true }, 'codex.fastMode': false } }), /Duplicate setting/);
+
+  const afterSectionReset = settings.reset({ token: reloaded.token, expectedRevision: reloaded.revision, section: 'advanced' });
+  assert.deepEqual(afterSectionReset.values.advanced, { retries: 2, tags: [], rules: {} });
+  assert.equal(afterSectionReset.values.codex.fastMode, true);
+  assert.deepEqual(json(settings.filePath).settings.futureSection, { enabled: true });
+
+  const afterKeyReset = settings.reset({ token: afterSectionReset.token, expectedRevision: afterSectionReset.revision, key: 'codex.fastMode' });
+  assert.equal(afterKeyReset.values.codex.fastMode, null);
+  assert.equal(afterKeyReset.values.codex.effort, 'max');
+
+  // Corrupt JSON and future schemaVersion fail closed without overwriting the file.
+  fs.writeFileSync(settings.filePath, '{ broken json');
+  const broken = settings.snapshot();
+  assert.equal(broken.writable, false);
+  assert.match(broken.readError, /Unable to read settings\.json/);
+  assert.throws(() => settings.update({ token: broken.token, expectedRevision: broken.revision, patch: { codex: { fastMode: true } } }), /Unable to read/);
+  assert.equal(read(settings.filePath), '{ broken json');
+
+  fs.writeFileSync(settings.filePath, JSON.stringify({ schemaVersion: SETTINGS_SCHEMA_VERSION + 1, settings: {} }));
+  const newer = settings.snapshot();
+  assert.equal(newer.writable, false);
+  assert.match(newer.readError, /newer schemaVersion/);
+
+  // Symlinked settings.json is refused.
+  fs.unlinkSync(settings.filePath);
+  const target = path.join(dataDir, 'other.json');
+  fs.writeFileSync(target, JSON.stringify({ schemaVersion: 1, settings: {} }));
+  fs.symlinkSync(target, settings.filePath);
+  const linked = settings.snapshot();
+  assert.equal(linked.writable, false);
+  assert.match(linked.readError, /symlinks/);
+});
+
+test('settingsPanel renders schema controls, saves Fast mode, handles conflicts and disables unsupported options', async () => {
+  const { code } = transformSync(read(new URL('../ui-src/settings-panel.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
+  const nodes = new Map();
+  const makeEl = () => ({
+    hidden: false, disabled: false, open: false, innerHTML: '', textContent: '', title: '',
+    listeners: {},
+    classList: { classes: new Set(), toggle(name, force) { force ? this.classes.add(name) : this.classes.delete(name); } },
+    contains: () => false,
+    querySelectorAll: () => [],
+    showModal() { this.open = true; },
+    close() { this.open = false; this.onclose?.(); },
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+    emit(type, event) { this.listeners[type](event); },
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, makeEl());
+    return nodes.get(id);
+  };
+  const document = { getElementById: get, activeElement: null };
+  const module = {};
+  runInNewContext(code, { module, document });
+
+  const calls = [];
+  let changed = 0;
+  let state = {
+    schemaVersion: 1, revision: 'rev-1', token: 'tok-1', filePath: '/data/settings.json', exists: false, writable: true,
+    sections: [{ id: 'codex', title: 'Codex', description: 'Codex defaults' }],
+    fields: [{
+      key: 'codex.fastMode', section: 'codex', title: 'Fast mode', description: 'Fast tier',
+      type: 'boolean', nullable: true, default: null, appliesTo: 'newSessions',
+      ui: { control: 'segmented', labels: { inherit: 'Codex default', off: 'Standard', on: 'Fast' } },
+    }],
+    values: { codex: { fastMode: null } },
+    effective: { 'codex.fastMode': { stored: null, customized: false, value: true, source: 'codex', inherited: true, supported: true, model: 'gpt-6.3-astra' } },
+  };
+  let nextError;
+  const panel = module.exports.settingsPanel(async args => {
+    calls.push(args);
+    if (nextError) {
+      const err = nextError;
+      nextError = undefined;
+      throw err;
+    }
+    if (args.action === 'update') {
+      state = {
+        ...state, revision: 'rev-2', exists: true,
+        values: { codex: { fastMode: args.patch.codex.fastMode } },
+        effective: { 'codex.fastMode': { ...state.effective['codex.fastMode'], stored: args.patch.codex.fastMode, customized: args.patch.codex.fastMode !== null, source: args.patch.codex.fastMode === null ? 'codex' : 'plugin' } },
+      };
+    }
+    if (args.action === 'reset') {
+      state = {
+        ...state, revision: 'rev-3',
+        values: { codex: { fastMode: null } },
+        effective: { 'codex.fastMode': { ...state.effective['codex.fastMode'], stored: null, customized: false, source: 'codex' } },
+      };
+    }
+    return structuredClone(state);
+  }, () => { changed++; });
+
+  panel.open();
+  await tick();
+  assert.equal(get('settings-dialog').open, true);
+  assert.equal(get('settings-path').textContent, '/data/settings.json');
+  assert.match(get('settings-content').innerHTML, /Codex · Fast/);
+  assert.equal(get('settings-reset-section').disabled, true);
+
+  // Select Fast in the segmented control.
+  const fastBtn = { disabled: false, dataset: { settingKey: 'codex.fastMode', settingValue: 'true' } };
+  get('settings-content').emit('click', { target: { closest: sel => sel === '[data-setting-key][data-setting-value]' ? fastBtn : null } });
+  await tick();
+  assert.deepEqual(structuredClone(calls.at(-1)), { action: 'update', patch: { codex: { fastMode: true } }, token: 'tok-1', expectedRevision: 'rev-1' });
+  assert.equal(changed, 1);
+  assert.equal(get('settings-reset-section').disabled, false);
+  assert.match(get('settings-content').innerHTML, /Saved override/);
+
+  // Revision conflict reloads latest values and surfaces an error notice.
+  nextError = new Error('REVISION_CONFLICT. Refresh settings before saving');
+  const offBtn = { disabled: false, dataset: { settingKey: 'codex.fastMode', settingValue: 'false' } };
+  get('settings-content').emit('click', { target: { closest: sel => sel === '[data-setting-key][data-setting-value]' ? offBtn : null } });
+  await tick();
+  await tick();
+  assert.equal(calls.at(-1).action, 'read');
+  assert.match(get('settings-notice').textContent, /Reloaded latest values/);
+
+  // Reset key returns to default.
+  const resetBtn = { dataset: { settingReset: 'codex.fastMode' } };
+  get('settings-content').emit('click', { target: { closest: sel => sel === '[data-setting-reset]' ? resetBtn : null } });
+  await tick();
+  assert.deepEqual(structuredClone(calls.at(-1)), { action: 'reset', key: 'codex.fastMode', token: 'tok-1', expectedRevision: 'rev-2' });
+  assert.equal(changed, 2);
+
+  // Unsupported model disables Fast/Standard while keeping Codex default clickable.
+  state = {
+    ...state,
+    effective: { 'codex.fastMode': { stored: null, customized: false, value: false, source: 'unavailable', supported: false, model: 'other', disabledReason: 'Not supported by other.' } },
+  };
+  panel.refresh();
+  await tick();
+  assert.match(get('settings-content').innerHTML, /Unavailable/);
+  assert.match(get('settings-content').innerHTML, /data-setting-value="true" disabled/);
+  assert.doesNotMatch(get('settings-content').innerHTML, /data-setting-value="null" disabled/);
 });

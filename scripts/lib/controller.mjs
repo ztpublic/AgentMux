@@ -10,6 +10,7 @@ import { checkId, desktopMetadata, listSessions, matchesReply, isAnswer } from '
 import { requireSidecar, SessionBridge } from './session-bridge.mjs';
 import { SessionManager } from './session-manager.mjs';
 import { SessionSpeed, serviceTier, isFast } from './session-speed.mjs';
+import { SettingsStore } from './settings.mjs';
 import { projectWorkspace, resolveProjectId, sessionDirectories } from './session-project.mjs';
 
 const now = () => new Date().toISOString();
@@ -132,7 +133,12 @@ export class SwarmController {
   constructor({ dataDir, config }) {
     this.config = getConfig(config);
     this.store = new StateStore(dataDir, this.config);
-    this.speed = new SessionSpeed(this.store.dataDir, this.config.defaultModel);
+    this.settings = new SettingsStore(this.store, {
+      runtime: values => ({
+        'codex.fastMode': this.speed.runtime(values.codex?.fastMode),
+      }),
+    });
+    this.speed = new SessionSpeed(this.settings, this.config.defaultModel);
     this.bridge = new SessionBridge(this.store);
     this.sessions = new SessionManager(this);
     this.dataDir = this.store.dataDir;
@@ -1154,6 +1160,11 @@ export class SwarmController {
   }
 
   uiOpenSession(params) { return this.bridge.openSession(params); }
+
+  async uiSettings(params) {
+    await this.speed.refresh(() => this.#ensureClient());
+    return this.settings.ui(params);
+  }
 
   async uiWorkerDetail({ swarmId, name, tailLines = 100 }) {
     const result = await this.workerResult({ swarmId, name, includeDiff: true, logTailLines: tailLines });

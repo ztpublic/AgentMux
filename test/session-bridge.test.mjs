@@ -1874,6 +1874,73 @@ test('unsupported models do not expose Fast switches', async t => {
   assert.equal(card.control.nextFast, undefined);
   assert.ok((await raw('ui_session', { action: 'speed', threadId: card.threadId, expectedTurnId: card.turnId,
     token: card.control.token, fast: true })).isError);
+  const settings = await tool('ui_settings', { action: 'read' });
+  assert.equal(settings.effective['codex.fastMode'].supported, false);
+  assert.ok((await raw('ui_settings', {
+    action: 'update', token: settings.token, expectedRevision: settings.revision, patch: { codex: { fastMode: true } },
+  })).isError);
+});
+
+test('plugin settings persist codex.fastMode in settings.json, sync with defaultSpeed, and apply across restarts', async t => {
+  const f = setup(t);
+  const { env, bridge, ids, workspace, root, dataDir, start } = f;
+  env.CODEX_SWARM_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_TRACE = path.join(root, 'trace');
+  const trace = () => fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+  const host = { hostConversationId: ids.hostConversationId };
+  await bridge.tick();
+
+  const first = start();
+  const read1 = await first.tool('ui_settings', { action: 'read' });
+  assert.equal(read1.filePath, path.join(dataDir, 'settings.json'));
+  assert.equal(read1.values.codex.fastMode, null);
+  assert.equal(read1.effective['codex.fastMode'].source, 'codex');
+  assert.equal(read1.effective['codex.fastMode'].inherited, true);
+  assert.equal((await first.tool('open_board', host)).settings, undefined);
+
+  // Set Fast mode explicitly to Standard (false) via ui_settings.
+  const standard = await first.tool('ui_settings', {
+    action: 'update', token: read1.token, expectedRevision: read1.revision, patch: { codex: { fastMode: false } },
+  });
+  assert.equal(standard.values.codex.fastMode, false);
+  assert.equal(standard.effective['codex.fastMode'].source, 'plugin');
+  assert.equal((await first.tool('ui_snapshot', host)).newSessionSpeed.fast, false);
+  const disk = JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8'));
+  assert.equal(disk.schemaVersion, 1);
+  assert.equal(disk.settings.codex.fastMode, false);
+
+  await first.tool('session_create', { ...host, workspace, message: 'done' });
+  assert.equal(trace().find(e => e.method === 'thread/start').params.serviceTier, null);
+
+  // Switch to Fast (true) via ui_settings and verify persistence across restart.
+  const fast = await first.tool('ui_settings', {
+    action: 'update', token: standard.token, expectedRevision: standard.revision, patch: { codex: { fastMode: true } },
+  });
+  assert.equal(fast.values.codex.fastMode, true);
+  assert.equal((await first.tool('ui_snapshot', host)).newSessionSpeed.fast, true);
+  await first.close();
+
+  const restarted = start();
+  // Stale token from previous daemon is rejected.
+  assert.ok((await restarted.raw('ui_settings', {
+    action: 'update', token: fast.token, expectedRevision: fast.revision, patch: { codex: { fastMode: false } },
+  })).isError);
+
+  // Even before calling ui_snapshot or ui_settings, new sessions honor persisted settings.json.
+  await restarted.tool('session_create', { ...host, workspace, message: 'done' });
+  const startsAfterRestart = trace().filter(e => e.method === 'thread/start');
+  assert.equal(startsAfterRestart.at(-1).params.serviceTier, 'priority');
+
+  // Resetting codex.fastMode returns control to Codex's own config (serviceTier: undefined).
+  const current = await restarted.tool('ui_settings', { action: 'read' });
+  assert.equal(current.values.codex.fastMode, true);
+  const reset = await restarted.tool('ui_settings', {
+    action: 'reset', token: current.token, expectedRevision: current.revision, key: 'codex.fastMode',
+  });
+  assert.equal(reset.values.codex.fastMode, null);
+  assert.equal(reset.effective['codex.fastMode'].source, 'codex');
+  await restarted.tool('session_create', { ...host, workspace, message: 'done' });
+  assert.equal(trace().filter(e => e.method === 'thread/start').at(-1).params.serviceTier, undefined);
 });
 
 const archiveItem = ({ threadId, turnId, control }) => ({ threadId, turnId, token: control.token });

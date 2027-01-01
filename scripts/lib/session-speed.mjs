@@ -1,24 +1,22 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomicWrite } from './config.mjs';
 
 // Omitted inherits Codex's setting. Explicit null clears even a priority default.
 export const serviceTier = fast => fast === undefined ? undefined : fast ? 'priority' : null;
 export const isFast = tier => tier === 'priority' || tier === 'fast' ? true
   : tier === null || tier === 'default' || tier === 'standard' ? false : undefined;
 
-// The plugin default is sampled once at creation. A session's own preference
-// lives with its worker so membership changes and daemon restarts preserve it.
+// The plugin default is sampled once at creation from SettingsStore. A session's
+// own preference lives with its worker so membership changes and daemon restarts preserve it.
 export class SessionSpeed {
-  constructor(dataDir, model) {
-    this.file = path.join(dataDir, 'new-session-speed.json');
+  constructor(settings, model) {
+    this.settings = settings;
     this.model = model;
     this.token = randomUUID();
-    try {
-      const { fast } = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (typeof fast === 'boolean') this.fast = fast;
-    } catch { /* Missing or unreadable preference leaves Codex in control. */ }
+  }
+
+  get fast() {
+    const value = this.settings.get('codex.fastMode');
+    return typeof value === 'boolean' ? value : undefined;
   }
 
   // Read the catalog only for the dashboard. Do not block a dispatch on it,
@@ -61,12 +59,28 @@ export class SessionSpeed {
     return { fast: this.fast ?? this.inherited, token: this.token };
   }
 
+  runtime(storedFast) {
+    const supported = this.models ? this.supports(this.model) : undefined;
+    const value = supported === false ? false
+      : typeof storedFast === 'boolean' ? storedFast : this.inherited;
+    const source = supported === false ? 'unavailable'
+      : typeof storedFast === 'boolean' ? 'plugin'
+      : typeof this.inherited === 'boolean' ? 'codex' : 'unknown';
+    return {
+      value,
+      source,
+      inherited: this.inherited,
+      supported,
+      model: this.model,
+      ...(supported === false && { disabledReason: `Fast mode is not supported by ${this.model}.` }),
+    };
+  }
+
   setDefault({ fast, token, threadId }) {
     if (!this.supports(this.model) || token !== this.token || threadId != null || typeof fast !== 'boolean') {
       throw new Error('Refresh the dashboard before changing the default speed.');
     }
-    atomicWrite(this.file, JSON.stringify({ fast }));
-    this.fast = fast;
+    this.settings.setSystem('codex.fastMode', fast);
     return { fast, appliesTo: 'newSessions' };
   }
 }

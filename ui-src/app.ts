@@ -1,4 +1,5 @@
 import { accessLabel, sessionPanel, type Session } from './session-panel';
+import { settingsPanel, type SettingsSnapshot } from './settings-panel';
 import {
   App, applyDocumentTheme, applyHostStyleVariables, McpUiOpenLinkResultSchema,
   type McpUiHostContext,
@@ -53,6 +54,7 @@ const messageBox = document.querySelector<HTMLTextAreaElement>('#post textarea')
 const guidance = document.querySelector<HTMLInputElement>('#steer input')!;
 const steerActive = el<HTMLInputElement>('steer-active');
 const main = document.querySelector('main')!;
+const settingsButton = el<HTMLButtonElement>('open-settings');
 const refreshButton = el<HTMLButtonElement>('refresh-board');
 const dialog = el<HTMLDialogElement>('confirm-kill');
 const number = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
@@ -475,6 +477,10 @@ window.setInterval(updateTimers, 1000);
 const sessionRows = () => [...(snapshot.desktop?.sessions ?? []), ...(snapshot.managedSessions ?? [])]
   .sort((a, b) => (Date.parse(b.lastActivity || '') || 0) - (Date.parse(a.lastActivity || '') || 0));
 const chat = sessionPanel(args => call('ui_session', { ...args, hostConversationId }), () => void refresh(), openSession);
+const settings = settingsPanel(args => call<SettingsSnapshot>('ui_settings', args), () => {
+  ++revision;
+  void refresh();
+});
 
 let openingSession = false;
 async function openSession(threadId: string) {
@@ -630,6 +636,7 @@ async function changeSpeed(threadId: string) {
     ++revision;
     const label = fast ? 'Standard' : 'Fast';
     notify(session ? label + ' starting next turn.' : label + ' for new sessions across all bots.');
+    if (!session) settings.refresh();
   } catch (error) {
     notify(errorText(error), true);
   } finally {
@@ -1081,6 +1088,7 @@ filter.onchange = () => {
   firstFeed = true;
   board();
 };
+settingsButton.onclick = () => settings.open();
 refreshButton.onclick = reloadSessions;
 el('notice').querySelector('button')!.onclick = () => notify('');
 el('post').onsubmit = event => {
@@ -1275,6 +1283,7 @@ async function connect() {
     await app.connect();
     applyContext(app.getHostContext());
     connected = true;
+    settingsButton.disabled = false;
     refreshButton.disabled = false;
     void refresh();
   } catch (error) {

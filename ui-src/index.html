@@ -16,6 +16,7 @@
         <circle cx="16" cy="3" r="3"/><circle cx="4" cy="23" r="3"/><circle cx="28" cy="23" r="3"/></g>
       </symbol>
       <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8.4 8.4 0 1 0 0 5m0-11v6h-6"/></symbol>
+      <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
       <symbol id="bolt" viewBox="0 0 24 24"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></symbol>
       <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></symbol>
       <symbol id="chat" viewBox="0 0 24 24"><path d="M3 19V6q0-3 3-3h12q3 0 3 3v9q0 3-3 3H8l-5 3zM8 9h8m-8 4h5"/></symbol>
@@ -40,6 +41,7 @@
       <div class="brand row"><svg aria-hidden="true"><use href="#hub"/></svg>Codex Swarm</div>
       <div id="new-speed" class="row" hidden></div>
       <span id="live" class="badge" role="status">Connecting</span>
+      <button id="open-settings" aria-label="Plugin settings" title="Plugin settings" disabled><svg class="icon" aria-hidden="true"><use href="#gear"/></svg></button>
       <button id="refresh-board" aria-label="Refresh dashboard" title="Refresh dashboard" disabled><svg class="icon" aria-hidden="true"><use href="#refresh"/></svg></button>
     </div>
     <nav class="row" aria-label="Dashboard views">
@@ -124,6 +126,24 @@
       <div class="row"><button id="chat-interrupt" class="danger" hidden>Interrupt</button>
         <button id="chat-desktop" hidden>Open in Codex</button>
         <button id="chat-send" class="primary" hidden>Send</button></div>
+    </div>
+  </dialog>
+  <dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="row settings-head">
+      <div class="identity">
+        <h2 id="settings-title">Plugin settings</h2>
+        <p class="small">Persisted in plugin data across updates</p>
+      </div>
+      <button id="settings-close" aria-label="Close settings">×</button>
+    </div>
+    <div id="settings-notice" role="status" hidden></div>
+    <div class="settings-body">
+      <nav id="settings-sections" aria-label="Settings sections"></nav>
+      <div id="settings-content"></div>
+    </div>
+    <div class="row settings-foot">
+      <code id="settings-path" class="small truncate"></code>
+      <button id="settings-reset-section" type="button" disabled>Reset section</button>
     </div>
   </dialog>
   <dialog id="confirm-kill">
