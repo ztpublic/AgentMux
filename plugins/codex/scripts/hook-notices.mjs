@@ -6,7 +6,7 @@ import { atomicWrite, resolveDataDir } from './lib/config.mjs';
 // Only emit a known skill name. Never echo the user's text or worker content.
 function notices({ session_id: id, agent_id: agent, prompt }) {
   if (agent) return;
-  const skill = /^\s*\/mux-(bot|swarm|delegate|arena|review)(?=\s|$)/.exec(prompt)?.[1];
+  const skill = /^\s*\/mux-(bot|swarm|delegate|combine|review)(?=\s|$)/.exec(prompt)?.[1];
   if (skill) console.log('The user explicitly invoked $mux:' + skill + '. Read that skill and follow its workflow with the rest of the prompt.');
   if (!/^[a-f0-9-]{32,36}$/i.test(id)) return;
   const dir = resolveDataDir();

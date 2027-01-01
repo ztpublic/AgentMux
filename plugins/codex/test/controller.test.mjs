@@ -54,13 +54,13 @@ test('every public MCP tool maps to a handler, and invalid input cannot select d
   for (const tool of TOOLS) {
     const method = tool.name.replace(/_([a-z])/g, (_, ch) => ch.toUpperCase());
     if (method.startsWith('projectMemory')) continue;
-    assert.equal(typeof (method.startsWith('arena') ? c.arenas : c)[method], 'function', method);
+    assert.equal(typeof (method.startsWith('combine') ? c.combine : c)[method], 'function', method);
   }
   assert.throws(() => validateTool('health', {}), /Unknown/);
   assert.throws(() => validateTool('worker_wait', { swarmId: 'x', timeoutSeconds: 301 }), /Invalid/);
   assert.throws(() => validateTool('worker_spawn', { name: 'w', brief: 'b', mode: 'auto' }), /Invalid/);
   assert.throws(() => validateTool('session_send', { threadId: 't', message: 'x', role: 'admin' }), /Unexpected/);
-  assert.throws(() => validateTool('arena_start', {}, WORKER_TOOLS), /Unknown/);
+  assert.throws(() => validateTool('combine_start', {}, WORKER_TOOLS), /Unknown/);
 });
 
 test('follow-ups preserve the conversation, deduplicate delivery, reject stale actions and survive restart', async t => {
@@ -100,7 +100,7 @@ test('follow-ups preserve the conversation, deduplicate delivery, reject stale a
   assert.ok(firstNotice.includes(threadId + ' completed'));
   assert.doesNotMatch(firstNotice, /answer|follow up/);
   assert.equal(check(hostConversationId), '');
-  for (const name of ['bot', 'swarm', 'delegate', 'review', 'arena']) {
+  for (const name of ['bot', 'swarm', 'delegate', 'review', 'combine']) {
     const hint = check(hostConversationId, '/mux-' + name + ' do private work');
     assert.ok(hint.includes('$mux:' + name));
     assert.doesNotMatch(hint, /private work/);

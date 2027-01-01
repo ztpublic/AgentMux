@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$PLUGIN_ROOT/scripts/hook-arena.mjs\"",
+            "command": "node \"$PLUGIN_ROOT/scripts/hook-combine.mjs\"",
             "timeout": 5
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$PLUGIN_ROOT/scripts/hook-arena.mjs\"",
+            "command": "node \"$PLUGIN_ROOT/scripts/hook-combine.mjs\"",
             "timeout": 5
           }
         ]

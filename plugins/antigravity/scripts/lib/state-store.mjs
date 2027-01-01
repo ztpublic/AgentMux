@@ -84,7 +84,7 @@ export class StateStore {
     this.index = path.join(this.dataDir, 'index.json');
     this.registry = path.join(this.dataDir, 'sessions', 'index.json');
     this.conversations = path.join(this.dataDir, 'active-conversations.json');
-    for (const dir of ['', 'sessions', 'swarms', 'arenas', 'worktrees', 'locks']) mkdir(path.join(this.dataDir, dir));
+    for (const dir of ['', 'sessions', 'swarms', 'combine', 'worktrees', 'locks']) mkdir(path.join(this.dataDir, dir));
   }
 
   sanitizeName(name) {
@@ -139,10 +139,6 @@ export class StateStore {
 
   swarmPath(id, ...parts) {
     return path.join(this.dataDir, 'swarms', validateSwarmId(id), ...parts);
-  }
-
-  arenaPath(id, ...parts) {
-    return path.join(this.dataDir, 'arenas', validateSwarmId(id), ...parts);
   }
 
   workerPath(id, name, file) {

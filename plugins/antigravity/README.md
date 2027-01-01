@@ -1,6 +1,6 @@
 # AgentMux — Antigravity Multi-Agent Plugin
 
-An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a lean **Coordinator & Synthesizer** while multiplexing and orchestrating external coding agent workers (currently **OpenAI Codex** over `codex app-server` using `gpt-6.3-astra` at `xhigh` / `max` / `ultra`, and designed to support additional backends such as Claude Code and Grok)—complete with a shared `@mention` board, Git worktree isolation, independent Arena solutions, independent adversarial review, and a live interactive MCP App dashboard.
+An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a lean **Coordinator & Synthesizer** while multiplexing and orchestrating external coding agent workers (currently **OpenAI Codex** over `codex app-server` using `gpt-6.3-astra` at `xhigh` / `max` / `ultra`, and designed to support additional backends such as Claude Code and Grok)—complete with a shared `@mention` board, Git worktree isolation, a Combine mode for independent solutions, adversarial review, and a live interactive MCP App dashboard.
 
 ## Why AgentMux?
 
@@ -19,7 +19,7 @@ Compare [the original Swarm workflow](assets/architecture-before.svg) with [the 
 
 ```text
 Antigravity (Gemini Coordinator)
- ├── /mux-bot, /mux-swarm, /mux-delegate, /mux-arena, /mux-review (skills/*/SKILL.md)
+ ├── /mux-bot, /mux-swarm, /mux-delegate, /mux-combine, /mux-review (skills/*/SKILL.md)
  ├── Scoped PreToolUse + Stop hooks                (foreground coordination and offline fallback)
  ├── MCP Server (scripts/mcp-server.mjs)           (zero-dep stdio JSON-RPC + MCP App ui://)
  │    └── Live Dashboard (ui/board.html)           (Projects / Swarms)
@@ -42,7 +42,7 @@ Antigravity (Gemini Coordinator)
 | `/mux-bot <request>` | Follow an existing Codex Desktop thread or delegate a new task and get a completion notice in this Antigravity Desktop conversation. |
 | `/mux-swarm <goal>` | Full multi-worker swarm: Gemini decomposes the task, opens the live dashboard, spawns parallel workers on isolated worktrees, coordinates via the shared `@mention` board, verifies diffs with a read-only `@verifier`, lands approved changes, and synthesizes the final result. |
 | `/mux-delegate <task>` | Lightweight 1–N worker delegation for concrete investigation, evidence collection, debugging, or coding without full swarm ceremony. |
-| `/mux-arena <task>` | Give Codex and Antigravity the same task. Wait for both, verify the evidence and combine their work. |
+| `/mux-combine <task>` | Give Codex and Antigravity the same task. Wait for both, verify the evidence and combine their work. |
 | `/mux-review [scope]` | Independent read-only adversarial code review of uncommitted changes, a base branch, a commit, or custom targets at `xhigh`/`max`. |
 
 ---
@@ -226,17 +226,17 @@ The Sidecar checks complete records every two seconds for questions, `task_compl
 
 **New workers.** Pass `background: true` and a valid `hostConversationId` to `swarm_create`, then use the returned `swarmId` with `worker_spawn`. Background mode requires a recent Sidecar heartbeat, uses the configured write sandbox for writers, and lets the host finish its current turn while workers run. Background swarms do not take over foreground hooks or implicit dispatch. Always pass the background swarm ID for its workers. If the Sidecar goes offline, the Stop hook also waits for background work. Board mentions wait behind pending questions, including when Steer active is checked. The worker can read the queued mentions after answering, and any unread mentions wake it when the turn ends. Use `worker_result` for managed workers. A turn ending never establishes that acceptance criteria passed.
 
-## Arena (`/mux-arena`)
+## Combine (`/mux-combine`)
 
-The coordinator sends the same task to Codex and Antigravity. It waits for both, checks the evidence against the user's requirements and combines useful contributions. Provider names identify the source of each report. Both get the same standard of review.
+The coordinator gives Codex and Antigravity the same task, waits for both and checks each result against the same requirements. The final response leads with the result, then briefly explains why the coordinator used one provider’s approach or how it combined their contributions.
 
-1. `arena_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It starts Codex. Give the returned `workerPrompt` to one fresh Antigravity subagent. Keep the token private.
-2. The native worker calls `arena_claim_worktree` for edits and finishes with `arena_submit`. The coordinator waits for the native worker so it can record a confirmed launch failure or missing submission with `status="failed"`.
-3. `arena_wait` takes `arenaId` and blocks until both workers finish or the run is cancelled. It returns `results.codex` and `results.antigravity`, including errors for failed workers. Large replies use labeled `sections`. Repeat the call with `page` set to each `nextPage` until it is null. Keep the same `maxDiffBytes` on all pages. A disconnected wait can resume with the same ID.
-4. `readonly` needs no Git repository. In `worktree` mode, both workers start from the same committed HEAD. Inspect the review checkouts, including any files omitted from a truncated diff. To apply a base, call `arena_land` with `provider` set to `codex` or `antigravity`. The default squash stages changes in a clean source checkout. Incorporate useful additions and test the combined result.
-5. `arena_cleanup` removes the checkouts after the work is preserved. To cancel early, stop the native worker first and pass `cancel=true`.
+1. `combine_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It starts Codex. Give the returned `workerPrompt` to one fresh Antigravity subagent. Keep the token private.
+2. The native worker calls `combine_claim_worktree` for edits and finishes with `combine_submit`. The coordinator waits for the native worker so it can record a confirmed launch failure or missing submission with `status="failed"`.
+3. `combine_wait` takes `combineId` and blocks until both workers finish or the run is cancelled. It returns `results.codex` and `results.antigravity`, including errors for failed workers. Large replies use labeled `sections`. Repeat the call with `page` set to each `nextPage` until it is null. Keep the same `maxDiffBytes` on all pages. A disconnected wait can resume with the same ID.
+4. `readonly` needs no Git repository. In `worktree` mode, both workers start from the same committed HEAD. Inspect the review checkouts, including any files omitted from a truncated diff. To apply a base, call `combine_land` with `provider` set to `codex` or `antigravity`. The default squash stages changes in a clean source checkout. Incorporate useful additions and test the combined result.
+5. `combine_cleanup` removes the checkouts after the work is preserved. To cancel early, stop the native worker first and pass `cancel=true`.
 
-The coordinator's [tool hook](https://antigravity.google/docs/hooks/) blocks unrelated tools during the wait and leaves subagents and other conversations free. The hub runs `arena_wait` in the foreground. The [host timeout](https://antigravity.google/docs/mcp/) is disabled for this server. All other daemon requests retain their own deadlines.
+The coordinator's [tool hook](https://antigravity.google/docs/hooks/) blocks unrelated tools during the wait and leaves subagents and other conversations free. The hub runs `combine_wait` in the foreground. The [host timeout](https://antigravity.google/docs/mcp/) is disabled for this server. All other daemon requests retain their own deadlines.
 
 ## Configuration (Environment Variables)
 

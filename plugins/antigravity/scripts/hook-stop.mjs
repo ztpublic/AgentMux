@@ -1,4 +1,4 @@
-import { waitingArena } from './lib/arena-guard.mjs';
+import { waitingCombineId } from './lib/combine-guard.mjs';
 import { readFileSync } from 'node:fs';
 import { resolveDataDir } from './lib/config.mjs';
 import { StateStore } from './lib/state-store.mjs';
@@ -9,9 +9,9 @@ async function stop(payload) {
   const conversation = payload.rootConversationId || payload.conversationId;
   if (!conversation) return;
   const dataDir = resolveDataDir([]);
-  // Arena subagents wake their coordinator when they finish. A foreground
+  // Combine subagents wake their coordinator when they finish. A foreground
   // swarm must not redirect that pause into unrelated work.
-  if (waitingArena(dataDir, conversation)) return;
+  if (waitingCombineId(dataDir, conversation)) return;
   const store = new StateStore(dataDir);
   const active = await store.getConversationActive(conversation);
   // Background swarms have no foreground pointer. If the Sidecar goes

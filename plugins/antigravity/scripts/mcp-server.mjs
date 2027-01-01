@@ -1,4 +1,4 @@
-import { ArenaWaitClients } from './lib/arena-mcp.mjs';
+import { CombineWaitClients } from './lib/combine-mcp.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { recordDataDirPointer, resolveDataDir } from './lib/config.mjs';
@@ -12,7 +12,7 @@ const daemon = new DaemonClient({
   daemonScriptPath: fileURLToPath(new URL('./daemon.mjs', import.meta.url)),
 });
 
-const waits = new ArenaWaitClients();
+const waits = new CombineWaitClients();
 const resource = {
   uri: APP_URI,
   name: 'AgentMux Dashboard',
@@ -44,7 +44,7 @@ async function dispatch(method, params, id) {
       return { result: { tools: TOOLS } };
     case 'tools/call':
       if (typeof params.name !== 'string') return rpcError(-32602, 'Tool name required');
-      if (params.name === 'arena_wait') {
+      if (params.name === 'combine_wait') {
         return { result: await waits.run(id, daemon, client => callTool(client, params.name, params.arguments)) };
       }
       return { result: await callTool(daemon, params.name, params.arguments) };

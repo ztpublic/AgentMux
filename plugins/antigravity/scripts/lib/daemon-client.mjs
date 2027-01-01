@@ -135,7 +135,7 @@ export class DaemonClient {
     const line = JSON.stringify({ id, method, params }) + '\n';
     return new Promise((resolve, reject) => {
       if (this.closed || !socket.writable) return reject(new Error('Swarm daemon disconnected'));
-      const timer = method === 'arenaWait' ? null : setTimeout(() => {
+      const timer = method === 'combineWait' ? null : setTimeout(() => {
         this.pending.delete(id);
         if (!this.pending.size) socket.unref();
         reject(new Error(`Daemon RPC timed out on ${method}`));

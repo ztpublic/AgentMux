@@ -103,7 +103,7 @@ export function startMcp({ workspace, dataDir, env }) {
   function rpc(method, params = {}) {
     const id = nextId++;
     const label = params.name ?? method;
-    const timeout = ['worker_wait', 'arena_wait', 'code_review'].includes(label) ? 335000 : 130000;
+    const timeout = ['worker_wait', 'combine_wait', 'code_review'].includes(label) ? 335000 : 130000;
     const timer = setTimeout(() => pending.get(id)?.reject(new Error(label + ' timed out. ' + stderr)), timeout);
     const request = new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
@@ -153,8 +153,8 @@ export async function checkDiscovery({ rpc, send }, efforts = ['xhigh', 'max', '
     'swarm_add_session', 'swarm_remove_session', 'session_worktree', 'session_send',
     'session_create', 'session_set_access', 'session_fork', 'session_steer', 'session_interrupt', 'session_history', 'ui_session', 'ui_settings',
     'project_memory_read', 'project_memory_write',
-    'arena_start', 'arena_claim_worktree', 'arena_submit', 'arena_wait',
-    'arena_land', 'arena_cleanup',
+    'combine_start', 'combine_claim_worktree', 'combine_submit', 'combine_wait',
+    'combine_land', 'combine_cleanup',
   ];
   assert.deepEqual(tools.map(t => t.name).sort(), expected.sort());
   for (const { name, inputSchema, _meta } of tools) {
@@ -163,7 +163,7 @@ export async function checkDiscovery({ rpc, send }, efforts = ['xhigh', 'max', '
     assert.equal(inputSchema.additionalProperties, false);
     if (name.startsWith('ui_')) assert.deepEqual(_meta.ui.visibility, ['app']);
     if (name === 'open_board') assert.equal(_meta.ui.resourceUri, boardUri);
-    if (['worker_spawn', 'worker_fork', 'code_review', 'arena_start'].includes(name)) {
+    if (['worker_spawn', 'worker_fork', 'code_review', 'combine_start'].includes(name)) {
       assert.deepEqual(inputSchema.properties.effort.enum, efforts);
     }
   }

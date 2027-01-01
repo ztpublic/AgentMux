@@ -7,7 +7,7 @@
         "--data-dir=${PLUGIN_DATA}"
       ],
       "timeoutSeconds": -1,
-      "tools": { "arena_wait": { "background": "off" } }
+      "tools": { "combine_wait": { "background": "off" } }
     }
   }
 }

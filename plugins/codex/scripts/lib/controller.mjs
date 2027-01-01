@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { Arena } from './arena.mjs';
+import { Combine } from './combine.mjs';
 import { buildMentionGraph, formatMessagesForWorker, parseMentions } from './board.mjs';
 import { Dashboard } from './dashboard.mjs';
 import { WORKER_TOOLS, validateTool } from './mcp-tools.mjs';
@@ -13,20 +13,20 @@ export class SwarmController extends SessionManager {
   constructor(options) {
     super(options);
     this.swarms = new Map(this.store.load('swarms').map(team => [team.swarmId, team]));
-    this.arenaWorkspaces = new Map();
-    this.arenas = new Arena({ dataDir: this.dataDir, worktreeOperations: this.worktreeOperations,
+    this.combineWorkspaces = new Map();
+    this.combine = new Combine({ dataDir: this.dataDir, worktreeOperations: this.worktreeOperations,
       runAgent: async options => {
         const token = randomBytes(24).toString('hex');
-        this.arenaWorkspaces.set(token, options.workspace);
+        this.combineWorkspaces.set(token, options.workspace);
         try {
           return await this.adapter.runAgent({ ...options, mcpServers: [workerServer(this.dataDir, token)] });
-        } finally { this.arenaWorkspaces.delete(token); }
+        } finally { this.combineWorkspaces.delete(token); }
       } });
     this.dashboard = new Dashboard(this);
   }
 
   health() {
-    return { ok: true, pid: process.pid, activeWorkers: this.running.size + this.arenas.activeCount(),
+    return { ok: true, pid: process.pid, activeWorkers: this.running.size + this.combine.activeCount(),
       watching: [...this.sessions.values()].some(s => s.attached) };
   }
 
@@ -36,7 +36,7 @@ export class SwarmController extends SessionManager {
     this.dashboard.close();
     const turns = [...this.running.values()];
     for (const run of turns) run.abort.abort();
-    await Promise.allSettled([...turns.map(run => run.done), this.arenas.close()]);
+    await Promise.allSettled([...turns.map(run => run.done), this.combine.close()]);
   }
 
   uiSnapshot({ swarmId, hostConversationId } = {}) {
@@ -220,7 +220,7 @@ export class SwarmController extends SessionManager {
     validateTool(name, args, WORKER_TOOLS);
     const entry = [...this.running].find(([, run]) => run.token === token && !run.abort.signal.aborted);
     if (name === 'workspace_search') {
-      const workspace = entry ? this.session({ threadId: entry[0] }).workspace : this.arenaWorkspaces.get(token);
+      const workspace = entry ? this.session({ threadId: entry[0] }).workspace : this.combineWorkspaces.get(token);
       if (workspace) return searchWorkspace(workspace, args);
     }
     if (!entry) throw new Error('Expired worker credentials.');

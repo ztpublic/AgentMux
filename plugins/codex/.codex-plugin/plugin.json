@@ -1,7 +1,7 @@
 {
   "name": "mux",
   "version": "0.1.0",
-  "description": "Coordinate Antigravity sessions, delegate to parallel workers, request independent reviews and combine independent Codex and Antigravity solutions in Arena.",
+  "description": "Coordinate Antigravity sessions, delegate to parallel workers, request independent reviews and use Combine to bring Codex and Antigravity solutions together.",
   "author": { "name": "ztpublic", "url": "https://github.com/ztpublic" },
   "homepage": "https://github.com/ztpublic/AgentMux/tree/main/plugins/codex",
   "repository": "https://github.com/ztpublic/AgentMux",

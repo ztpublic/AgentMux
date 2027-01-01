@@ -97,8 +97,8 @@ async function dispatch(line, signal) {
       return { id, result: { draining: idle, pid: process.pid, activeWorkers: status.activeWorkers } };
     }
     if (routes.has(method)) validateTool(routes.get(method), params);
-    const owner = method.startsWith('arena') ? controller.arenas : controller;
-    return { id, result: await (method === 'arenaWait' ? owner.arenaWait(params, signal) : owner[method](params)) };
+    const owner = method.startsWith('combine') ? controller.combine : controller;
+    return { id, result: await (method === 'combineWait' ? owner.combineWait(params, signal) : owner[method](params)) };
   } catch (error) {
     return { id, error: { code: error.code ?? -32000, message: error.message } };
   } finally {

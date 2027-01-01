@@ -20,7 +20,7 @@ const methods = new Set([
   'swarmAddSession', 'swarmRemoveSession', 'sessionWorktree',
   'sessionCreate', 'sessionSetAccess', 'sessionFork', 'sessionSteer', 'sessionInterrupt', 'sessionHistory', 'uiSession',
   'sessionList', 'sessionRead', 'sessionAttach', 'sessionDetach', 'sessionStatus', 'sessionResult', 'sessionQueue', 'sessionQuestion', 'sessionAnswer',
-  'arenaStart', 'arenaClaimWorktree', 'arenaSubmit', 'arenaWait', 'arenaLand', 'arenaCleanup',
+  'combineStart', 'combineClaimWorktree', 'combineSubmit', 'combineWait', 'combineLand', 'combineCleanup',
 ]);
 
 function readPid() {
@@ -97,12 +97,12 @@ async function dispatch(line, signal) {
     if (method === 'health') return { id, result: { ...controller.health(), fingerprint } };
     if (method === 'drainIfIdle') {
       const status = controller.health();
-      const idle = !stopping && inFlight === 1 && !status.activeWorkers && !controller.waiters.size && !controller.arenas.waiters.size;
+      const idle = !stopping && inFlight === 1 && !status.activeWorkers && !controller.waiters.size && !controller.combine.waiters.size;
       if (idle) setImmediate(shutdown);
       return { id, result: { draining: idle, pid: process.pid, activeWorkers: status.activeWorkers } };
     }
-    const owner = method.startsWith('arena') ? controller.arenas : controller;
-    return { id, result: await (method === 'arenaWait' ? owner.arenaWait(params, signal) : owner[method](params)) };
+    const owner = method.startsWith('combine') ? controller.combine : controller;
+    return { id, result: await (method === 'combineWait' ? owner.combineWait(params, signal) : owner[method](params)) };
   } catch (error) {
     return { id, error: { code: error.code ?? -32000, message: error.message } };
   } finally {

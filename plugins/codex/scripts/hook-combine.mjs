@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { resolveDataDir } from './lib/config.mjs';
-import { waitingArena } from './lib/arena-guard.mjs';
+import { waitingCombineId } from './lib/combine-guard.mjs';
 
 function guard({ session_id, agent_id, hook_event_name, tool_name, tool_input, stop_hook_active }) {
   // Subagents can share their parent's session_id. Never hold the worker itself.
   if (agent_id || stop_hook_active) return;
-  const id = waitingArena(resolveDataDir(), session_id);
+  const id = waitingCombineId(resolveDataDir(), session_id);
   if (!id) return;
-  const reason = 'Arena ' + id + ' is running. Wait for the native worker and call arena_wait in the foreground. Use arena_cleanup with cancel=true to cancel.';
+  const reason = 'Combine run ' + id + ' is active. Wait for the native worker and call combine_wait in the foreground. Use combine_cleanup with cancel=true to cancel.';
   if (hook_event_name === 'Stop') return { decision: 'block', reason };
   if (hook_event_name !== 'PreToolUse' || !tool_name) return;
 
@@ -16,9 +16,9 @@ function guard({ session_id, agent_id, hook_event_name, tool_name, tool_input, s
   const name = tool_name.split('.').at(-1);
   if (['exec', 'wait', 'wait_agent', 'list_agents', 'interrupt_agent', 'close_agent', 'sleep'].includes(name)) return;
   if (['spawn_agent', 'Agent'].includes(name) && tool_input?.fork_turns === 'none' && tool_input?.message?.includes(id)) return;
-  if (tool_input?.arenaId === id && (
-    /^(?:mcp__hub__)?arena_(?:wait|cleanup)$/.test(name) ||
-    /^(?:mcp__hub__)?arena_submit$/.test(name) && tool_input.status === 'failed'
+  if (tool_input?.combineId === id && (
+    /^(?:mcp__hub__)?combine_(?:wait|cleanup)$/.test(name) ||
+    /^(?:mcp__hub__)?combine_submit$/.test(name) && tool_input.status === 'failed'
   )) return;
   return { hookSpecificOutput: {
     hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,

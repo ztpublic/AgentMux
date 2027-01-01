@@ -9,10 +9,10 @@ function directory(root, conversation) {
   return path.join(root, 'waiting', conversation);
 }
 
-export function setWaiting(root, conversation, arenaId, waiting) {
+export function setWaiting(root, conversation, combineId, waiting) {
   const dir = directory(root, conversation);
   if (!dir) return;
-  const file = path.join(dir, arenaId);
+  const file = path.join(dir, combineId);
   if (waiting) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     atomicWrite(file, String(process.pid));
@@ -21,8 +21,8 @@ export function setWaiting(root, conversation, arenaId, waiting) {
   }
 }
 
-export function waitingArena(dataDir, conversation) {
-  const dir = directory(path.join(dataDir, 'arenas'), conversation);
+export function waitingCombineId(dataDir, conversation) {
+  const dir = directory(path.join(dataDir, 'combine'), conversation);
   if (!dir || !fs.existsSync(dir)) return;
   for (const id of fs.readdirSync(dir)) {
     if (!/^[a-f0-9-]{36}$/.test(id)) continue;

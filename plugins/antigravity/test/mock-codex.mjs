@@ -232,24 +232,24 @@ function handle({ id, method, params: p, error, result }) {
     }
     assert.deepEqual(p.outputSchema.required, ['summary', 'approach', 'verification', 'filesChanged', 'caveats']);
     const text = p.input[0].text;
-    if (text.includes('arena-hold')) return reply({ turn });
-    if (text.includes('arena-fail')) {
-      return reply({ turn: { ...turn, status: 'failed', error: { message: 'mock arena failure in ' + thread.runtimeCwd } } });
+    if (text.includes('combine-hold')) return reply({ turn });
+    if (text.includes('combine-fail')) {
+      return reply({ turn: { ...turn, status: 'failed', error: { message: 'mock combine failure in ' + thread.runtimeCwd } } });
     }
     const filesChanged = [];
-    if (text.includes('arena-write')) {
+    if (text.includes('combine-write')) {
       fs.writeFileSync(path.join(thread.runtimeCwd, 'codex-solution.txt'), 'solution-from-codex\n');
       fs.writeFileSync(path.join(thread.runtimeCwd, 'seed.txt'), 'seed-modified-by-codex\n');
       filesChanged.push('codex-solution.txt', 'seed.txt');
     }
     const payload = {
-      summary: 'Implemented arena task (' + text.slice(0, 40) + ')',
+      summary: 'Implemented combine task (' + text.slice(0, 40) + ')',
       approach: 'Direct modular implementation in ' + thread.runtimeCwd,
       verification: 'Ran checks in ' + thread.runtimeCwd + ' (thread ' + threadId + ')',
       filesChanged,
       caveats: 'None',
     };
-    if (text.includes('arena-long')) payload.summary = 'a'.repeat(19784) + ' final citation';
+    if (text.includes('combine-long')) payload.summary = 'a'.repeat(19784) + ' final citation';
     return reply({ turn: { ...turn, status: 'completed', items: [
       { type: 'agentMessage', text: JSON.stringify(payload) },
     ] } });

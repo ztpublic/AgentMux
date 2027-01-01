@@ -1,4 +1,4 @@
-import { Arena } from './arena.mjs';
+import { Combine } from './combine.mjs';
 import { sandboxToTurnPolicy, validateModelAndEffort } from './config.mjs';
 import { serviceTier } from './session-speed.mjs';
 
@@ -9,8 +9,8 @@ const properties = {
 };
 const outputSchema = { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
 
-// Adapt the shared app-server connection to Arena's one-promise-per-worker interface.
-export class ArenaManager extends Arena {
+// Adapt the shared app-server connection to Combine's one-promise-per-worker interface.
+export class CombineManager extends Combine {
   constructor(controller) {
     super({
       host: 'antigravity', dataDir: controller.store.dataDir, worktreeOperations: controller.worktreeOperations,

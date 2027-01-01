@@ -3,9 +3,9 @@ import { DaemonClient } from './daemon-client.mjs';
 // Keep each page small enough to read in a single foreground tool response.
 // The MCP envelope includes both a structured copy and an escaped text copy.
 const pageBytes = 24000;
-export function arenaPage(data, page = 1) {
+export function combinePage(data, page = 1) {
   if (!data.results || Buffer.byteLength(JSON.stringify(data)) <= pageBytes) {
-    if (page !== 1) throw new Error('No such Arena page.');
+    if (page !== 1) throw new Error('No such Combine page.');
     return data;
   }
   const pages = [[]];
@@ -33,15 +33,15 @@ export function arenaPage(data, page = 1) {
     } while (start < str.length);
   }
   for (const [provider, result] of Object.entries(data.results)) append(provider, result);
-  if (!pages[page - 1]) throw new Error('No such Arena page.');
-  const { arenaId, status, mode, baseCommit } = data;
-  return { arenaId, status, mode, baseCommit, page, totalPages: pages.length,
+  if (!pages[page - 1]) throw new Error('No such Combine page.');
+  const { combineId, status, mode, baseCommit } = data;
+  return { combineId, status, mode, baseCommit, page, totalPages: pages.length,
     nextPage: page < pages.length ? page + 1 : null, sections: pages[page - 1] };
 }
 
 // Give each indefinite wait its own socket. Cancelling an MCP request or
 // losing stdin releases its listener without cancelling work or other calls.
-export class ArenaWaitClients {
+export class CombineWaitClients {
   clients = new Map();
 
   async run(id, daemon, call) {

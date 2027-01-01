@@ -1,4 +1,4 @@
-import { arenaPage } from './arena-mcp.mjs';
+import { combinePage } from './combine-mcp.mjs';
 import { getConfig } from './config.mjs';
 import { dispatchPolicy, memoryPolicy } from './dispatch-policy.mjs';
 import { archivePage, changeArchive } from './dashboard-archive.mjs';
@@ -21,8 +21,8 @@ const mode = choice('readonly', 'worktree', 'shared');
 const workspace = { ...string, description: 'Absolute path to the workspace.' };
 const hostConversationId = { ...string, description: 'Root Antigravity conversation ID for scoped hooks.' };
 const swarmId = string;
-const arenaId = string;
-const arenaToken = { ...string, description: 'Secret worker token returned by arena_start.' };
+const combineId = string;
+const combineToken = { ...string, description: 'Secret worker token returned by combine_start.' };
 const name = { ...string, description: 'Worker name without @.' };
 const worker = { swarmId, name };
 const session = { threadId: string, hostConversationId };
@@ -137,20 +137,20 @@ export const TOOLS = [
     baseBranch: string, commit: string, customPrompt: string, effort,
     timeoutSeconds: { ...count, default: 240, maximum: 300 }, swarmId, hostConversationId,
   }, ['workspace']),
-  tool('arena_start', 'arenaStart', 'Launch Codex on a task and get workerPrompt for one fresh Antigravity subagent. Pass the current root conversation ID.',
+  tool('combine_start', 'combineStart', 'Launch Codex on a task and get workerPrompt for one fresh Antigravity subagent. Pass the current root conversation ID.',
     { workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId },
     ['workspace', 'task', 'hostConversationId']),
-  tool('arena_claim_worktree', 'arenaClaimWorktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
-    { arenaId, token: arenaToken }, ['arenaId', 'token']),
-  tool('arena_submit', 'arenaSubmit', 'Submit the native worker report or record a confirmed failure.',
-    { arenaId, token: arenaToken, workspacePath: string, status: choice('completed', 'failed'),
-      summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['arenaId', 'token']),
-  tool('arena_wait', 'arenaWait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same arenaId before combining.',
-    { arenaId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['arenaId']),
-  tool('arena_land', 'arenaLand', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
-    { arenaId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['arenaId', 'provider']),
-  tool('arena_cleanup', 'arenaCleanup', 'Remove Arena checkouts. Stop the native subagent before cancelling a running Arena.',
-    { arenaId, cancel: flag }, ['arenaId']),
+  tool('combine_claim_worktree', 'combineClaimWorktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
+    { combineId, token: combineToken }, ['combineId', 'token']),
+  tool('combine_submit', 'combineSubmit', 'Submit the native worker report or record a confirmed failure.',
+    { combineId, token: combineToken, workspacePath: string, status: choice('completed', 'failed'),
+      summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['combineId', 'token']),
+  tool('combine_wait', 'combineWait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same combineId before combining.',
+    { combineId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['combineId']),
+  tool('combine_land', 'combineLand', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
+    { combineId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['combineId', 'provider']),
+  tool('combine_cleanup', 'combineCleanup', 'Remove Combine checkouts. Stop the native subagent before cancelling an active Combine run.',
+    { combineId, cancel: flag }, ['combineId']),
   tool('open_board', 'uiSnapshot', 'Open the live AgentMux dashboard. Pass your root hostConversationId for this bot. Omit both IDs for the global dashboard.',
     { swarmId, hostConversationId }, [], dashboard),
   tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count, archived: flag, dashboardView }, [], appOnly),
@@ -327,8 +327,8 @@ export async function callTool(daemonClient, name, args = {}) {
     if (route.method === 'codeReview') options = { timeoutMs: ((args.timeoutSeconds || 240) + 30) * 1000 };
     // Task excerpts are for the app-only refresh, never the model-facing tool result.
     const raw = await daemonClient.call(route.method, name === 'open_board' ? { ...args, opening: true } : args, options);
-    if (route.method === 'arenaWait') return jsonResult(arenaPage(raw, args.page));
-    if (route.method.startsWith('arena')) return jsonResult(raw);
+    if (route.method === 'combineWait') return jsonResult(combinePage(raw, args.page));
+    if (route.method.startsWith('combine')) return jsonResult(raw);
     if (route.method === 'uiSnapshot' && raw && !raw.error) {
       archivePage(daemonClient.dataDir, raw, args.archived);
       sessionUsage.decorate(raw);

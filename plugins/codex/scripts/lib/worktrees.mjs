@@ -180,8 +180,8 @@ export async function snapshotWorktreeChanges({
   baseCommit,
   commitMessage,
   commitDate,
-  authorName = 'Arena Candidate',
-  authorEmail = 'candidate@local',
+  authorName = 'AgentMux',
+  authorEmail = 'agent-mux@local',
 }) {
   checkRef(baseCommit);
   const sourceTop = await git(sourceDir, 'rev-parse', '--show-toplevel');

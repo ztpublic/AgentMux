@@ -1,4 +1,4 @@
-import { arenaPage } from './arena-mcp.mjs';
+import { combinePage } from './combine-mcp.mjs';
 import { readMemory, writeMemory } from './project-memory.mjs';
 
 const string = { type: 'string' };
@@ -21,8 +21,8 @@ const start = { ...assignment, hostConversationId, message: string, title: strin
 const followUp = { ...session, message: string, expectedTurnId, requestId: string };
 const worktree = { action: choice('diff', 'merge', 'cleanup'), strategy: choice('squash', 'merge', 'cherry-pick') };
 const timeoutSeconds = { ...count, maximum: 300 };
-const arenaId = string;
-const arenaToken = string;
+const combineId = string;
+const combineToken = string;
 const boardRead = { sinceSeq: count, limit: { ...count, maximum: 200 } };
 const boardPost = { text: { ...string, maxLength: 8000 }, kind: choice('message', 'brief', 'review', 'blocker') };
 
@@ -96,20 +96,20 @@ export const TOOLS = [
   tool('code_review', 'Start a fresh read-only Antigravity review. Use worker_wait on timeout.',
     { workspace, target: choice('uncommitted', 'baseBranch', 'commit', 'custom'), baseBranch: string, commit: string,
       customPrompt: string, effort, model: string, timeoutSeconds, swarmId, hostConversationId }, ['workspace']),
-  tool('arena_start', 'Launch Antigravity on a task and get workerPrompt for one fresh Codex subagent. Pass the current root conversation ID.',
+  tool('combine_start', 'Launch Antigravity on a task and get workerPrompt for one fresh Codex subagent. Pass the current root conversation ID.',
     { workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId },
     ['workspace', 'task', 'hostConversationId']),
-  tool('arena_claim_worktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
-    { arenaId, token: arenaToken }, ['arenaId', 'token']),
-  tool('arena_submit', 'Submit the native worker report or record a confirmed failure.',
-    { arenaId, token: arenaToken, workspacePath: string, status: choice('completed', 'failed'),
-      summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['arenaId', 'token']),
-  tool('arena_wait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same arenaId before combining.',
-    { arenaId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['arenaId']),
-  tool('arena_land', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
-    { arenaId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['arenaId', 'provider']),
-  tool('arena_cleanup', 'Remove Arena checkouts. Stop the native subagent before cancelling a running Arena.',
-    { arenaId, cancel: flag }, ['arenaId']),
+  tool('combine_claim_worktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
+    { combineId, token: combineToken }, ['combineId', 'token']),
+  tool('combine_submit', 'Submit the native worker report or record a confirmed failure.',
+    { combineId, token: combineToken, workspacePath: string, status: choice('completed', 'failed'),
+      summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['combineId', 'token']),
+  tool('combine_wait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same combineId before combining.',
+    { combineId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['combineId']),
+  tool('combine_land', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
+    { combineId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['combineId', 'provider']),
+  tool('combine_cleanup', 'Remove Combine checkouts. Stop the native subagent before cancelling an active Combine run.',
+    { combineId, cancel: flag }, ['combineId']),
 ];
 
 export const WORKER_TOOLS = [
@@ -153,7 +153,7 @@ export async function callTool(daemon, name, args = {}, token) {
     if (token) data = await daemon.call('workerTool', { token, name, args });
     else if (method === 'projectMemoryRead') data = readMemory(daemon.dataDir, args.workspace);
     else if (method === 'projectMemoryWrite') data = await writeMemory(daemon.dataDir, args.workspace, args);
-    else if (method === 'arenaWait') data = arenaPage(await daemon.call(method, args), args.page);
+    else if (method === 'combineWait') data = combinePage(await daemon.call(method, args), args.page);
     else data = await daemon.call(method, args, { timeoutMs: 350000 });
     return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
   } catch (error) {

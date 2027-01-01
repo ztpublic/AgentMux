@@ -24,7 +24,7 @@ export function sanitizeName(name) {
 export class StateStore {
   constructor(dataDir) {
     this.dataDir = path.resolve(dataDir);
-    for (const dir of ['', 'locks', 'sessions', 'swarms', 'arenas']) {
+    for (const dir of ['', 'locks', 'sessions', 'swarms', 'combine']) {
       fs.mkdirSync(path.join(this.dataDir, dir), { recursive: true, mode: 0o700 });
     }
   }

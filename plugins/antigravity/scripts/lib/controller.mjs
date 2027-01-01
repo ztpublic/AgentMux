@@ -12,7 +12,7 @@ import { SessionManager } from './session-manager.mjs';
 import { SessionSpeed, serviceTier, isFast } from './session-speed.mjs';
 import { SettingsStore } from './settings.mjs';
 import { projectWorkspace, resolveProjectId, sessionDirectories } from './session-project.mjs';
-import { ArenaManager } from './arena-codex.mjs';
+import { CombineManager } from './combine-codex.mjs';
 
 const now = () => new Date().toISOString();
 const unavailable = error => error.code === -32601 || error.cause?.code === 'ENOENT';
@@ -149,7 +149,7 @@ export class SwarmController {
     this.runs = new Map();
     this.threads = new Map();
     this.worktreeOperations = new Map();
-    this.arenas = new ArenaManager(this);
+    this.combine = new CombineManager(this);
     this.waiters = new Set();
     this.closed = false;
     // Only the daemon owning the socket constructs a controller. Stale in-flight
@@ -180,7 +180,7 @@ export class SwarmController {
   health() {
     return {
       ok: !this.closed, pid: process.pid, dataDir: this.dataDir,
-      activeWorkers: this.runs.size + this.bridge.runner.runs.size + this.arenas.activeCount(),
+      activeWorkers: this.runs.size + this.bridge.runner.runs.size + this.combine.activeCount(),
       codex: this.clientInfo, respectSystemProxyActive: this.clientInfo?.respectSystemProxyActive ?? null,
     };
   }
@@ -198,7 +198,7 @@ export class SwarmController {
       client.on('notification', (method, params) => {
         if (client !== this.client) return;
         if (method === 'serverRequest/resolved') this.bridge.questions.cancel(client, params.requestId);
-        if (this.arenas.onNotification(method, params)) return;
+        if (this.combine.onNotification(method, params)) return;
         const run = this.threads.get(params?.threadId);
         if (!run) return;
         if (run.early) run.early.push([method, params]);
@@ -209,7 +209,7 @@ export class SwarmController {
         this.bridge.questions.cancel(client);
         this.client = this.clientInfo = null;
         this.loaded.clear();
-        this.arenas.onClientExit(error);
+        this.combine.onClientExit(error);
         for (const run of [...this.runs.values()]) {
           if (run.ending || run.preparingWorktree) continue;
           this.#log(run.worker, error.message + '\n');
@@ -231,7 +231,7 @@ export class SwarmController {
 
   close() {
     this.closed = true;
-    this.arenas.close();
+    this.combine.close();
     for (const run of [...this.runs.values()]) this.#finish(run, 'failed', 'Daemon stopped. Resume via worker_steer.');
     this.bridge.close();
     this.client?.close();

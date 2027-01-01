@@ -1,4 +1,4 @@
-import { ArenaWaitClients } from './lib/arena-mcp.mjs';
+import { CombineWaitClients } from './lib/combine-mcp.mjs';
 import { createInterface } from 'node:readline';
 import { DaemonClient } from './lib/daemon-client.mjs';
 import { TOOLS, WORKER_TOOLS, callTool } from './lib/mcp-tools.mjs';
@@ -7,7 +7,7 @@ const scoped = process.argv.includes('--worker');
 const token = scoped && process.env.AGENT_MUX_WORKER_TOKEN;
 if (scoped && !token) throw new Error('Missing worker token.');
 const daemon = new DaemonClient();
-const waits = new ArenaWaitClients();
+const waits = new CombineWaitClients();
 
 async function dispatch({ id, method, params = {} }) {
   switch (method) {
@@ -19,7 +19,7 @@ async function dispatch({ id, method, params = {} }) {
     case 'tools/list': return { tools: scoped ? WORKER_TOOLS : TOOLS };
     case 'tools/call': {
       const call = client => callTool(client, params.name, params.arguments, token);
-      return !scoped && params.name === 'arena_wait' ? waits.run(id, daemon, call) : call(daemon);
+      return !scoped && params.name === 'combine_wait' ? waits.run(id, daemon, call) : call(daemon);
     }
     default: throw Object.assign(new Error('Unknown method'), { code: -32601 });
   }
