@@ -249,6 +249,7 @@ function handle({ id, method, params: p, error, result }) {
       filesChanged,
       caveats: 'None',
     };
+    if (text.includes('arena-long')) payload.summary = 'a'.repeat(19784) + ' final citation';
     return reply({ turn: { ...turn, status: 'completed', items: [
       { type: 'agentMessage', text: JSON.stringify(payload) },
     ] } });

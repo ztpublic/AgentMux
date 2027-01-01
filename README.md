@@ -1,6 +1,6 @@
 # AgentMux
 
-**AgentMux** is a multi-agent multiplexer and orchestration suite for coding agents — letting one host agent coordinate, bridge, delegate, review, and blindly benchmark external coding agents (such as **OpenAI Codex**, **Claude Code**, **Grok**, and more) with isolated Git worktrees, a shared `@mention` board, persistent session notifications, and a live interactive dashboard.
+**AgentMux** is a multi-agent multiplexer and orchestration suite for coding agents — letting one host agent coordinate, bridge, delegate, review, and combine work from external coding agents (such as **OpenAI Codex**, **Claude Code**, **Grok**, and more) with isolated Git worktrees, a shared `@mention` board, persistent session notifications, and a live interactive dashboard.
 
 ## Repository Structure
 
@@ -12,6 +12,10 @@ Each host platform lives in its own self-contained plugin directory under `plugi
 | **Codex** | [`plugins/codex/`](plugins/codex/) | Available (Antigravity via `agy acp`) | `$mux:bot`, `$mux:swarm`, `$mux:delegate`, `$mux:arena`, `$mux:review` |
 | **Claude Code** | `plugins/claude-code/` | Planned | — |
 | **Grok** | `plugins/grok/` | Planned | — |
+
+## Arena
+
+Use `$mux:arena` in Codex or `/mux-arena` in Antigravity when you want two independent approaches to the same question. The coordinator waits for both workers, verifies important points and produces one answer or implementation. For example, ask Arena to investigate an intermittent test failure and combine the best explanation with a regression test.
 
 ## Quick Start (Codex Plugin)
 

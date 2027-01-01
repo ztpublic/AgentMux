@@ -105,13 +105,15 @@ export function startMcp({ workspace, dataDir, env }) {
     const label = params.name ?? method;
     const timeout = ['worker_wait', 'arena_wait', 'code_review'].includes(label) ? 335000 : 130000;
     const timer = setTimeout(() => pending.get(id)?.reject(new Error(label + ' timed out. ' + stderr)), timeout);
-    return new Promise((resolve, reject) => {
+    const request = new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       send({ id, method, params });
     }).finally(() => {
       clearTimeout(timer);
       pending.delete(id);
     });
+    request.cancel = () => send({ method: 'notifications/cancelled', params: { requestId: id } });
+    return request;
   }
   const raw = (name, args = {}) => rpc('tools/call', { name, arguments: args });
   async function tool(name, args) {
@@ -152,7 +154,7 @@ export async function checkDiscovery({ rpc, send }, efforts = ['xhigh', 'max', '
     'session_create', 'session_set_access', 'session_fork', 'session_steer', 'session_interrupt', 'session_history', 'ui_session', 'ui_settings',
     'project_memory_read', 'project_memory_write',
     'arena_start', 'arena_claim_worktree', 'arena_submit', 'arena_wait',
-    'arena_packet', 'arena_verdict', 'arena_land', 'arena_cleanup',
+    'arena_land', 'arena_cleanup',
   ];
   assert.deepEqual(tools.map(t => t.name).sort(), expected.sort());
   for (const { name, inputSchema, _meta } of tools) {

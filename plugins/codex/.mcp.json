@@ -5,7 +5,7 @@
       "args": ["./scripts/mcp-server.mjs"],
       "cwd": "./",
       "env_vars": ["CODEX_HOME", "AGENT_MUX_DATA_DIR", "AGENT_MUX_BIN", "AGENT_MUX_MODEL", "AGENT_MUX_DEFAULT_EFFORT", "AGENT_MUX_IDLE_MS"],
-      "tool_timeout_sec": 360
+      "tool_timeout_sec": 86400
     }
   }
 }

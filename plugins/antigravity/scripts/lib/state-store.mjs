@@ -84,7 +84,6 @@ export class StateStore {
     this.index = path.join(this.dataDir, 'index.json');
     this.registry = path.join(this.dataDir, 'sessions', 'index.json');
     this.conversations = path.join(this.dataDir, 'active-conversations.json');
-    this.activeArenas = path.join(this.dataDir, 'active-arenas.json');
     for (const dir of ['', 'sessions', 'swarms', 'arenas', 'worktrees', 'locks']) mkdir(path.join(this.dataDir, dir));
   }
 
@@ -384,37 +383,5 @@ export class StateStore {
   getConversationActive(conversationId) {
     const records = readJson(this.conversations, {});
     return Object.hasOwn(records, conversationId) ? records[conversationId] : null;
-  }
-
-  setArenaActive(conversationId, arenaId, title) {
-    if (!conversationId) return;
-    validateSwarmId(arenaId);
-    return this.withLock('arenas', () => {
-      const records = readJson(this.activeArenas, {});
-      const current = Object.hasOwn(records, conversationId) ? records[conversationId] : {};
-      records[conversationId] = { ...current, [arenaId]: { title, updatedAt: now() } };
-      writeJson(this.activeArenas, records);
-    });
-  }
-
-  clearArenaActive(conversationId, arenaId) {
-    if (!conversationId) return;
-    validateSwarmId(arenaId);
-    return this.withLock('arenas', () => {
-      const records = readJson(this.activeArenas, {});
-      if (!Object.hasOwn(records, conversationId)) return;
-      const current = { ...records[conversationId] };
-      delete current[arenaId];
-      if (Object.keys(current).length) records[conversationId] = current;
-      else delete records[conversationId];
-      writeJson(this.activeArenas, records);
-    });
-  }
-
-  hasActiveArena(conversationId) {
-    if (!conversationId) return false;
-    const records = readJson(this.activeArenas, {});
-    const current = Object.hasOwn(records, conversationId) ? records[conversationId] : null;
-    return Boolean(current && Object.keys(current).length > 0);
   }
 }

@@ -54,7 +54,9 @@ export async function inCodex(test, { live = false } = {}) {
     const server = data.find(s => s.pluginId === installed.pluginId && s.name === 'hub');
     assert.ok(server?.serverInfo, server?.toolsError || 'Codex could not load AgentMux');
     const { data: hooks } = await rpc('hooks/list', { cwds: [home] });
-    assert.ok(hooks[0].hooks.some(h => h.pluginId === installed.pluginId && h.eventName === 'userPromptSubmit'));
+    for (const event of ['userPromptSubmit', 'preToolUse', 'stop']) {
+      assert.ok(hooks[0].hooks.some(h => h.pluginId === installed.pluginId && h.eventName === event), event);
+    }
     const { thread } = await rpc('thread/start', { cwd: home, ephemeral: true });
     const call = async (tool, args) => {
       const result = await rpc('mcpServer/tool/call', { threadId: thread.id, server: server.name, tool, arguments: args });

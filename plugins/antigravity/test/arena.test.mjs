@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseArenaReport, scrubBlindText } from '../scripts/lib/arena.mjs';
+import { parseArenaReport } from '../scripts/lib/arena.mjs';
 import { StateStore } from '../scripts/lib/state-store.mjs';
 import { conversation, fixture, script, startMcp } from './support.mjs';
 
@@ -37,13 +36,11 @@ test('parseArenaReport extracts strict JSON, fenced JSON, and plain-text fallbac
   assert.deepEqual(parseArenaReport('Plain summary output'), {
     summary: 'Plain summary output', approach: '', verification: '', filesChanged: [], caveats: '',
   });
-  assert.equal(scrubBlindText('ran in /tmp/a/b and /tmp/a', [
-    { value: '/tmp/a', replacement: '<short>' },
-    { value: '/tmp/a/b', replacement: '<worktree>' },
-  ]), 'ran in <worktree> and <short>');
+  const long = 'a'.repeat(90000) + 'last source';
+  assert.equal(parseArenaReport(JSON.stringify({ summary: long })).summary, long);
 });
 
-test('blind worktree arena snapshots external share checkout, strips raw worktrees/paths, lands blind, reveals on verdict, and cleans up', t =>
+test('worktree arena snapshots a temporary checkout, protects secrets, lands a named base and cleans up', t =>
   withMock(t, async ({ root, workspace, dataDir, env, git, tool, raw }) => {
     fs.writeFileSync(path.join(workspace, 'removable.txt'), 'remove me\n');
     git('add', 'removable.txt');
@@ -52,7 +49,7 @@ test('blind worktree arena snapshots external share checkout, strips raw worktre
     const started = await tool('arena_start', {
       workspace,
       task: 'arena-write implement feature X',
-      title: 'Feature X bakeoff',
+      title: 'Feature X',
       effort: 'max',
       hostConversationId: conversation,
     });
@@ -60,24 +57,12 @@ test('blind worktree arena snapshots external share checkout, strips raw worktre
     assert.ok(started.nativeToken);
     assert.equal(started.mode, 'worktree');
     assert.equal(started.baseCommit, git('rev-parse', 'HEAD'));
-    assert.match(started.contestantPrompt, /SUBMITTED/);
-    // arena_start must never leak candidate mapping, thread IDs, or raw worktree paths.
-    const startJson = JSON.stringify(started);
-    assert.doesNotMatch(startJson, /slot-1|slot-2|mapping|thread-|candidate-a|candidate-b/);
-
-    // Wait for Codex to finish (returns status flags only — no summaries, diffs, or mapping).
-    const waited = await tool('arena_wait', { arenaId: started.arenaId, waitFor: 'codex', timeoutSeconds: 10 });
-    assert.equal(waited.codexStatus, 'completed');
-    assert.equal(waited.nativeStatus, 'pending');
-    assert.equal(waited.readyForBlindReview, false);
-    assert.equal(waited.timedOut, false);
-    assert.equal(waited.candidates, undefined);
-    assert.equal(waited.reveal, undefined);
-
-    // Reject opening the blind packet before both contestants finish.
-    const premature = await raw('arena_packet', { arenaId: started.arenaId });
-    assert.equal(premature.isError, true);
-    assert.match(premature.content[0].text, /Wait for both contestants/);
+    assert.match(started.workerPrompt, /SUBMITTED/);
+    assert.match(started.workerPrompt, /arena-write implement feature X/);
+    const waiting = tool('arena_wait', { arenaId: started.arenaId });
+    const tooEarly = await raw('arena_land', { arenaId: started.arenaId, provider: 'codex' });
+    assert.equal(tooEarly.isError, true);
+    assert.match(tooEarly.content[0].text, /arena_wait/);
 
     // Reject bad token and reject submitting the main repository itself.
     const badTok = await raw('arena_submit', { arenaId: started.arenaId, token: 'wrong', summary: 'x' });
@@ -117,99 +102,46 @@ test('blind worktree arena snapshots external share checkout, strips raw worktre
     });
     assert.deepEqual(submitted, { arenaId: started.arenaId, submitted: true, status: 'completed' });
 
-    // Remove the external Antigravity checkout BEFORE opening arena_packet to prove the snapshot was durably captured.
+    // The native submission survives removal of its temporary host checkout.
     git('worktree', 'remove', '--force', extWt);
     git('branch', '-D', 'agy-share-temp');
 
-    // Immediate status check via timeoutSeconds: 0 confirms readyForBlindReview.
-    const ready = await tool('arena_wait', { arenaId: started.arenaId, waitFor: 'both', timeoutSeconds: 0 });
-    assert.equal(ready.readyForBlindReview, true);
-    assert.equal(ready.codexStatus, 'completed');
-    assert.equal(ready.nativeStatus, 'completed');
-
-    // Reject verdict before packet has been opened.
-    const earlyVerdict = await raw('arena_verdict', { arenaId: started.arenaId, outcome: 'pick_a', rationale: 'guess' });
-    assert.equal(earlyVerdict.isError, true);
-    assert.match(earlyVerdict.content[0].text, /Open the blind packet/);
-
-    // Open the blind evaluation packet.
-    const packet = await tool('arena_packet', { arenaId: started.arenaId });
-    assert.equal(packet.blinded, true);
-    assert.equal(packet.reveal, undefined);
-    const { A, B } = packet.candidates;
-    assert.equal(A.label, 'Candidate A');
-    assert.equal(B.label, 'Candidate B');
-    assert.equal(A.status, 'completed');
-    assert.equal(B.status, 'completed');
-    assert.match(A.worktreePath, /candidates\/candidate-a$/);
-    assert.match(B.worktreePath, /candidates\/candidate-b$/);
-    assert.match(A.branchName, /^arena\/[0-9a-f-]+\/candidate-a$/);
-    assert.match(B.branchName, /^arena\/[0-9a-f-]+\/candidate-b$/);
-
-    // Raw slot branches and worktrees must be completely gone before judging begins!
+    const ready = await waiting;
+    assert.equal(ready.status, 'ready');
+    assert.equal(ready.results.codex.model, 'gpt-6.3-astra');
+    assert.equal(ready.results.codex.effort, 'max');
+    const { codex, antigravity } = ready.results;
+    assert.equal(codex.status, 'completed');
+    assert.equal(antigravity.status, 'completed');
+    assert.match(codex.worktreePath, /review\/codex$/);
+    assert.match(antigravity.worktreePath, /review\/antigravity$/);
     const branches = git('branch', '--format=%(refname:short)').split('\n').sort();
-    assert.deepEqual(branches, [A.branchName, B.branchName, 'main'].sort());
-    const wtList = git('worktree', 'list', '--porcelain');
-    assert.doesNotMatch(wtList, /slot-1|slot-2|agent-mux/);
+    assert.deepEqual(branches, [codex.branchName, antigravity.branchName, 'main'].sort());
+    assert.doesNotMatch(git('worktree', 'list', '--porcelain'), /work-codex|work-antigravity/);
+    const serialized = JSON.stringify(ready);
+    assert.doesNotMatch(serialized, /agy-share-checkout|thread-|blinded|winnerProvider/);
+    assert.equal(serialized.includes(started.nativeToken), false);
+    assert.match(antigravity.report.approach, /<worktree>/);
+    assert.match(codex.report.approach, /<worktree>/);
+    assert.ok(codex.diff.diffText.includes('codex-solution.txt'));
+    assert.equal(fs.existsSync(path.join(antigravity.worktreePath, 'removable.txt')), false);
+    assert.equal(fs.lstatSync(path.join(antigravity.worktreePath, 'alias.txt')).isSymbolicLink(), true);
+    assert.equal(fs.readlinkSync(path.join(antigravity.worktreePath, 'alias.txt')), 'native-solution.txt');
+    assert.equal(fs.statSync(path.join(antigravity.worktreePath, 'run.sh')).mode & 0o111, 0o111);
 
-    // Both candidate commits must share identical neutral author and exact same commit timestamp.
-    const metaA = execFileSync('git', ['log', '-1', '--format=%an <%ae> %aI %cI'], { cwd: A.worktreePath, env, encoding: 'utf8' }).trim();
-    const metaB = execFileSync('git', ['log', '-1', '--format=%an <%ae> %aI %cI'], { cwd: B.worktreePath, env, encoding: 'utf8' }).trim();
-    assert.equal(metaA, metaB);
-    assert.match(metaA, /^Arena Candidate <candidate@local> /);
-
-    // Internal paths, thread IDs, and submitted external checkout paths must be scrubbed from reports.
-    const packetJson = JSON.stringify(packet);
-    assert.doesNotMatch(packetJson, /slot-1|slot-2|agy-share-checkout|thread-/);
-    assert.match(A.report.approach + B.report.approach, /<worktree>/);
-
-    // Identify which anonymized candidate has the native snapshot vs codex snapshot by file content only (for test assertion).
-    const nativeLabel = A.diff.diffText.includes('native-solution.txt') ? 'A' : 'B';
-    const codexLabel = nativeLabel === 'A' ? 'B' : 'A';
-    const nativeCand = packet.candidates[nativeLabel];
-    const codexCand = packet.candidates[codexLabel];
-    assert.ok(codexCand.diff.diffText.includes('codex-solution.txt'));
-    assert.equal(fs.existsSync(path.join(nativeCand.worktreePath, 'removable.txt')), false);
-    assert.equal(fs.lstatSync(path.join(nativeCand.worktreePath, 'alias.txt')).isSymbolicLink(), true);
-    assert.equal(fs.readlinkSync(path.join(nativeCand.worktreePath, 'alias.txt')), 'native-solution.txt');
-    assert.equal(fs.statSync(path.join(nativeCand.worktreePath, 'run.sh')).mode & 0o111, 0o111);
-
-    // Land the native candidate while STILL BLIND (verifies arena_land does not reveal provider!).
-    const landed = await tool('arena_land', { arenaId: started.arenaId, candidate: nativeLabel, strategy: 'squash' });
+    const landed = await tool('arena_land', { arenaId: started.arenaId, provider: 'antigravity', strategy: 'squash' });
     assert.equal(landed.merged, true);
-    assert.equal(landed.blinded, true);
-    assert.equal(landed.reveal, undefined);
+    assert.equal(landed.provider, 'antigravity');
     assert.equal(fs.readFileSync(path.join(workspace, 'native-solution.txt'), 'utf8'), 'solution-from-native\n');
     assert.equal(fs.existsSync(path.join(workspace, 'removable.txt')), false);
 
-    // Record blind verdict (base + supplement) and verify reveal matches ground truth.
-    const outcome = nativeLabel === 'A' ? 'base_a_supplement_b' : 'base_b_supplement_a';
-    const verdict = await tool('arena_verdict', {
-      arenaId: started.arenaId,
-      outcome,
-      rationale: 'Cleanly handled file deletion, symlink, and executable permissions; supplemented with edge check.',
-      strengthsA: 'Strong structure',
-      strengthsB: 'Concise diff',
-      combinationPlan: 'Used primary base and inspected secondary edge cases.',
-    });
-    assert.equal(verdict.status, 'landed');
-    assert.equal(verdict.winnerProvider, 'hybrid');
-    assert.equal(verdict.primaryProvider, 'native');
-    assert.equal(verdict.supplementProvider, 'codex');
-    assert.equal(verdict.reveal[nativeLabel].provider, 'native');
-    assert.equal(verdict.reveal[codexLabel].provider, 'codex');
-
-    // Verdict is immutable once revealed.
-    const secondVerdict = await raw('arena_verdict', { arenaId: started.arenaId, outcome: 'pick_a', rationale: 'changed mind' });
-    assert.equal(secondVerdict.isError, true);
-    assert.match(secondVerdict.content[0].text, /already been recorded/);
-
-    // Clean up removes both candidate worktrees and branches cleanly.
+    assert.equal((await tool('arena_wait', { arenaId: started.arenaId })).status, 'landed');
+    assert.equal((await raw('arena_land', { arenaId: started.arenaId, provider: 'codex' })).isError, true);
     const cleaned = await tool('arena_cleanup', { arenaId: started.arenaId });
     assert.equal(cleaned.cleaned, true);
     assert.equal(cleaned.removedBranches.length, 2);
     assert.deepEqual(git('branch', '--format=%(refname:short)').split('\n'), ['main']);
-    assert.equal(fs.existsSync(path.join(dataDir, 'arenas', started.arenaId, 'candidates')), false);
+    assert.equal(fs.existsSync(path.join(dataDir, 'arenas', started.arenaId, 'review')), false);
   }));
 
 test('arena_claim_worktree works idempotently in git subdirectories and snapshots claimed worktree', t =>
@@ -238,11 +170,10 @@ test('arena_claim_worktree works idempotently in git subdirectories and snapshot
       workspacePath: claim1.worktreePath,
       summary: 'Updated subdir item cleanly',
     });
-    await tool('arena_wait', { arenaId: started.arenaId, waitFor: 'both', timeoutSeconds: 10 });
-    const packet = await tool('arena_packet', { arenaId: started.arenaId });
-    assert.ok(packet.candidates.A.worktreePath.endsWith(path.join('packages', 'sub')));
-    assert.ok(packet.candidates.B.worktreePath.endsWith(path.join('packages', 'sub')));
-    const combinedDiff = packet.candidates.A.diff.diffText + packet.candidates.B.diff.diffText;
+    const { results } = await tool('arena_wait', { arenaId: started.arenaId });
+    assert.ok(results.codex.worktreePath.endsWith(path.join('packages', 'sub')));
+    assert.ok(results.antigravity.worktreePath.endsWith(path.join('packages', 'sub')));
+    const combinedDiff = results.codex.diff.diffText + results.antigravity.diff.diffText;
     assert.match(combinedDiff, /updated-by-claimed/);
     assert.match(combinedDiff, /solution-from-codex/);
 
@@ -252,7 +183,7 @@ test('arena_claim_worktree works idempotently in git subdirectories and snapshot
 test('readonly arena works in non-Git workspaces without over-scrubbing workspace path', t =>
   withMock(t, async ({ workspace, tool, raw }) => {
     // Worktree mode must reject non-Git workspaces with clear guidance.
-    const badMode = await raw('arena_start', { workspace, task: 'plan architecture', mode: 'worktree' });
+    const badMode = await raw('arena_start', { workspace, task: 'plan architecture', mode: 'worktree', hostConversationId: conversation });
     assert.equal(badMode.isError, true);
     assert.match(badMode.content[0].text, /requires a Git repository.*readonly/i);
 
@@ -275,56 +206,41 @@ test('readonly arena works in non-Git workspaces without over-scrubbing workspac
       filesChanged: [],
       caveats: 'Needs eviction metrics',
     });
-    await tool('arena_wait', { arenaId: started.arenaId, waitFor: 'both', timeoutSeconds: 10 });
-    const packet = await tool('arena_packet', { arenaId: started.arenaId });
-    assert.equal(packet.blinded, true);
-    assert.equal(packet.candidates.A.worktreePath, undefined);
-    assert.equal(packet.candidates.B.worktreePath, undefined);
-    // Real workspace path must NOT be scrubbed away in readonly mode.
-    const summaries = packet.candidates.A.report.summary + ' ' + packet.candidates.B.report.summary;
-    assert.ok(summaries.includes(workspace));
-
-    const badLand = await raw('arena_land', { arenaId: started.arenaId, candidate: 'A' });
+    const ready = await tool('arena_wait', { arenaId: started.arenaId });
+    assert.equal(ready.results.codex.worktreePath, undefined);
+    assert.equal(ready.results.antigravity.worktreePath, undefined);
+    assert.ok(ready.results.antigravity.report.summary.includes(workspace));
+    const badLand = await raw('arena_land', { arenaId: started.arenaId, provider: 'codex' });
     assert.equal(badLand.isError, true);
     assert.match(badLand.content[0].text, /Read-only/);
-
-    const verdict = await tool('arena_verdict', {
-      arenaId: started.arenaId, outcome: 'combine', rationale: 'Synthesized best aspects of both designs.',
-    });
-    assert.equal(verdict.winnerProvider, 'hybrid');
-    assert.ok(['codex', 'native'].includes(verdict.reveal.A.provider));
-    assert.notEqual(verdict.reveal.A.provider, verdict.reveal.B.provider);
-
     await tool('arena_cleanup', { arenaId: started.arenaId });
   }, { initGit: false }));
 
-test('arena handles contestant failures and supports cancelling an active Codex run', t =>
+test('failure, cancellation and missing native submissions all release waiting callers', t =>
   withMock(t, async ({ workspace, git, tool, raw }) => {
-    // 1. Failing Codex contestant still allows opening the blind packet once native submits.
     const failing = await tool('arena_start', {
       workspace, task: 'arena-fail test failure handling', mode: 'readonly', hostConversationId: conversation,
     });
-    const waitFail = await tool('arena_wait', { arenaId: failing.arenaId, waitFor: 'codex', timeoutSeconds: 10 });
-    assert.equal(waitFail.codexStatus, 'failed');
-    assert.match(waitFail.errors.codex, /mock arena failure/);
-
+    let resolved = false;
+    const waitFail = tool('arena_wait', { arenaId: failing.arenaId }).then(r => { resolved = true; return r; });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(resolved, false);
     await tool('arena_submit', {
       arenaId: failing.arenaId, token: failing.nativeToken, summary: 'Completed despite peer failure',
     });
-    const packet = await tool('arena_packet', { arenaId: failing.arenaId });
-    const statuses = [packet.candidates.A.status, packet.candidates.B.status].sort();
-    assert.deepEqual(statuses, ['completed', 'failed']);
-    const failedCand = packet.candidates.A.status === 'failed' ? packet.candidates.A : packet.candidates.B;
-    assert.ok(failedCand.error);
+    const response = await waitFail;
+    assert.equal(response.results.antigravity.status, 'completed');
+    assert.equal(response.results.codex.status, 'failed');
+    assert.match(response.results.codex.error, /mock arena failure/);
     await tool('arena_cleanup', { arenaId: failing.arenaId });
 
-    // 2. Cancelling an actively running worktree arena interrupts Codex and deletes all raw branches/worktrees.
     const held = await tool('arena_start', {
       workspace, task: 'arena-hold stay busy', mode: 'worktree', hostConversationId: conversation,
     });
-    const partialWhileCodexRuns = await raw('arena_packet', { arenaId: held.arenaId, allowPartial: true });
-    assert.equal(partialWhileCodexRuns.isError, true);
-    assert.match(partialWhileCodexRuns.content[0].text, /Codex contestant is still running/);
+    const pending = tool('arena_wait', { arenaId: held.arenaId });
+    for (const field of [{ timeoutSeconds: 0 }, { waitFor: 'any' }, { allowPartial: true }]) {
+      assert.equal((await raw('arena_wait', { arenaId: held.arenaId, ...field })).isError, true);
+    }
 
     const refuseClean = await raw('arena_cleanup', { arenaId: held.arenaId });
     assert.equal(refuseClean.isError, true);
@@ -335,15 +251,15 @@ test('arena handles contestant failures and supports cancelling an active Codex 
     assert.equal(cancelled.status, 'cancelled');
     assert.deepEqual(git('branch', '--format=%(refname:short)').split('\n'), ['main']);
 
-    // 3. allowPartial seals cleanly after Codex completes even if native never submitted, and closes late submissions.
+    assert.equal((await pending).status, 'cancelled');
     const oneSided = await tool('arena_start', {
-      workspace, task: 'arena-write partial check', mode: 'worktree', hostConversationId: conversation,
+      workspace, task: 'arena-write recovery check', mode: 'worktree', hostConversationId: conversation,
     });
-    await tool('arena_wait', { arenaId: oneSided.arenaId, waitFor: 'codex', timeoutSeconds: 10 });
-    const partialPacket = await tool('arena_packet', { arenaId: oneSided.arenaId, allowPartial: true, maxDiffBytes: 20 });
-    const statusesPartial = [partialPacket.candidates.A.status, partialPacket.candidates.B.status].sort();
-    assert.deepEqual(statusesPartial, ['cancelled', 'completed']);
-    const completedCand = partialPacket.candidates.A.status === 'completed' ? partialPacket.candidates.A : partialPacket.candidates.B;
+    const waiting = tool('arena_wait', { arenaId: oneSided.arenaId, maxDiffBytes: 20 });
+    await tool('arena_submit', { arenaId: oneSided.arenaId, token: oneSided.nativeToken, status: 'failed', error: 'Did not submit' });
+    const { results } = await waiting;
+    assert.equal(results.antigravity.status, 'failed');
+    const completedCand = results.codex;
     assert.equal(completedCand.diff.truncated, true);
     assert.deepEqual(completedCand.report.filesChanged.sort(), ['codex-solution.txt', 'seed.txt']);
     const lateSubmit = await raw('arena_submit', { arenaId: oneSided.arenaId, token: oneSided.nativeToken, summary: 'too late' });
@@ -351,37 +267,83 @@ test('arena handles contestant failures and supports cancelling an active Codex 
     await tool('arena_cleanup', { arenaId: oneSided.arenaId });
   }));
 
-test('pre-tool hook permits invoke_subagent while an arena is active, even alongside an active foreground swarm', t => {
-  const { dataDir, workspace, env } = temporary(t);
-  const store = new StateStore(dataDir);
-  store.createSwarm({ swarmId: 'fg-1', title: 'Foreground', workspace, hostConversationId: conversation });
-  store.setConversationActive(conversation, { swarmId: 'fg-1', title: 'Foreground', activeWorkers: [] });
+test('coordinator hooks allow the native launch, keep workers and other conversations free, then release for review', t =>
+  withMock(t, async ({ dataDir, workspace, env, tool }) => {
+    const store = new StateStore(dataDir);
+    store.createSwarm({ swarmId: 'fg-1', title: 'Foreground', workspace, hostConversationId: conversation });
+    store.setConversationActive(conversation, { swarmId: 'fg-1', title: 'Foreground', activeWorkers: [] });
+    const hook = (name, args, conversationId = conversation, rootConversationId = conversation) => {
+      const result = spawnSync(process.execPath, [script('hook-pre-tool.mjs')], {
+        cwd: workspace, env: { ...env, AGENT_MUX_DATA_DIR: dataDir },
+        input: JSON.stringify({ rootConversationId, conversationId, toolCall: { name, args } }),
+        encoding: 'utf8', timeout: 5000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim() ? JSON.parse(result.stdout).decision : null;
+    };
+    const launch = { TypeName: 'self', Role: 'Arena worker' };
+    assert.equal(hook('invoke_subagent', launch), 'deny');
+    const { arenaId, nativeToken: token, workerPrompt } = await tool('arena_start', {
+      workspace, task: 'arena-long', mode: 'readonly', hostConversationId: conversation,
+    });
+    assert.equal(hook('invoke_subagent', { ...launch, Prompt: workerPrompt }), null);
+    assert.equal(hook('run_command'), 'deny');
+    assert.equal(hook('search_web'), 'deny');
+    assert.equal(hook('run_command', {}, 'child'), null);
+    assert.equal(hook('run_command', {}, 'other', 'other'), null);
+    const hub = { ServerName: 'agent-mux_hub', ToolName: 'arena_wait', Arguments: { arenaId } };
+    assert.equal(hook('call_mcp_tool', hub), null);
+    assert.equal(hook('call_mcp_tool', { ...hub, ToolName: 'worker_spawn' }), 'deny');
+    assert.equal(hook('call_mcp_tool', { ...hub, ToolName: 'arena_cleanup' }), null);
+    const summary = 'B'.repeat(19784) + ' final reference';
+    await tool('arena_submit', { arenaId, token, summary });
+    const content = {};
+    let page = 1;
+    do {
+      const result = await tool('arena_wait', { arenaId, page });
+      for (const { field, text } of result.sections) content[field] = (content[field] ?? '') + text;
+      page = result.nextPage;
+    } while (page);
+    assert.equal(content['antigravity.report.summary'], summary);
+    assert.equal(content['codex.report.summary'], 'a'.repeat(19784) + ' final citation');
+    assert.equal(hook('run_command'), null);
+    assert.equal(hook('invoke_subagent', launch), 'deny');
+    await tool('arena_cleanup', { arenaId });
+  }));
 
-  const runHook = () => spawnSync(process.execPath, [script('hook-pre-tool.mjs')], {
-    cwd: workspace,
-    env: { ...env, AGENT_MUX_DATA_DIR: dataDir },
-    input: JSON.stringify({
-      rootConversationId: conversation,
-      toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Role: 'Arena Contestant' } },
-    }),
-    encoding: 'utf8',
-    timeout: 5000,
-  });
+test('cancelling a foreground wait releases that request and lets the same run resume', t =>
+  withMock(t, async ({ workspace, tool, raw }) => {
+    const { arenaId, nativeToken: token } = await tool('arena_start', {
+      workspace, task: 'research', mode: 'readonly', hostConversationId: conversation,
+    });
+    const first = raw('arena_wait', { arenaId });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    first.cancel();
+    assert.equal((await first).isError, true);
+    const second = tool('arena_wait', { arenaId });
+    await tool('arena_submit', { arenaId, token, summary: 'native answer' });
+    const { results } = await second;
+    assert.equal(results.antigravity.report.summary, 'native answer');
+    assert.equal(results.codex.status, 'completed');
+    await tool('arena_cleanup', { arenaId });
+  }, { initGit: false }));
 
-  // Without an active arena, the foreground swarm denies invoke_subagent(self).
-  const denied = runHook();
-  assert.equal(denied.status, 0, denied.stderr);
-  assert.equal(JSON.parse(denied.stdout).decision, 'deny');
-
-  // With an active arena in this conversation, invoke_subagent(self) is permitted.
-  store.setArenaActive(conversation, 'arena-1', 'Blind Bakeoff');
-  const allowed = runHook();
-  assert.equal(allowed.status, 0, allowed.stderr);
-  assert.equal(allowed.stdout.trim(), '');
-
-  // Once the arena finishes and clears active-arenas.json, the foreground swarm hook resumes enforcing.
-  store.clearArenaActive(conversation, 'arena-1');
-  const deniedAgain = runHook();
-  assert.equal(deniedAgain.status, 0, deniedAgain.stderr);
-  assert.equal(JSON.parse(deniedAgain.stdout).decision, 'deny');
-});
+test('large Arena reports bypass generic MCP compaction and remain fully readable', t =>
+  withMock(t, async ({ workspace, tool }) => {
+    const { arenaId, nativeToken: token } = await tool('arena_start', {
+      workspace, task: 'research', mode: 'readonly', hostConversationId: conversation,
+    });
+    const summary = 'evidence🗂'.repeat(44000) + ' final reference';
+    await tool('arena_submit', { arenaId, token, summary });
+    let page = 1;
+    let restored = '';
+    do {
+      const result = await tool('arena_wait', { arenaId, page });
+      assert.equal(result.truncated, undefined);
+      assert.equal(result.page, page);
+      for (const part of result.sections) if (part.field === 'antigravity.report.summary') restored += part.text;
+      page = result.nextPage;
+    } while (page);
+    assert.equal(restored, summary);
+    await tool('arena_cleanup', { arenaId });
+  }, { initGit: false }));

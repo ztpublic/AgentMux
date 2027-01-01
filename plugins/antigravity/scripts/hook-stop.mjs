@@ -1,3 +1,4 @@
+import { waitingArena } from './lib/arena-guard.mjs';
 import { readFileSync } from 'node:fs';
 import { resolveDataDir } from './lib/config.mjs';
 import { StateStore } from './lib/state-store.mjs';
@@ -7,7 +8,11 @@ async function stop(payload) {
   if (payload.continuationActive === true) return;
   const conversation = payload.rootConversationId || payload.conversationId;
   if (!conversation) return;
-  const store = new StateStore(resolveDataDir([]));
+  const dataDir = resolveDataDir([]);
+  // Arena subagents wake their coordinator when they finish. A foreground
+  // swarm must not redirect that pause into unrelated work.
+  if (waitingArena(dataDir, conversation)) return;
+  const store = new StateStore(dataDir);
   const active = await store.getConversationActive(conversation);
   // Background swarms have no foreground pointer. If the Sidecar goes
   // offline they still need the original wait-for-workers fallback.

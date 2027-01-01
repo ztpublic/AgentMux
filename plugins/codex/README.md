@@ -23,7 +23,7 @@ Start a new Codex session. Open `/skills` or type `$` and choose an AgentMux ski
 | `/mux-delegate` | `$mux:delegate Find the cause of the failing pagination test. Cite files and lines.` |
 | `/mux-swarm` | `$mux:swarm Split parser and formatter fixes across two workers. Verify each diff before integrating.` |
 | `/mux-review` | `$mux:review Check my changes against main for regressions.` |
-| `/mux-arena` | `$mux:arena Compare two read-only designs for incremental indexing. Keep the authors hidden until the verdict.` |
+| `/mux-arena` | `$mux:arena Investigate incremental indexing and recommend a design that handles interrupted updates.` |
 
 For optional background notices and slash aliases, review and trust the plugin's `UserPromptSubmit` hook in Codex. The [Codex hooks guide](https://learn.chatgpt.com/docs/hooks) explains hook trust and execution. If your client forwards a literal `/mux-…` prompt to Codex, the hook selects the corresponding skill. Clients that reserve slash commands require the `$` form. All five skills can run without the hook. Installation is local to your Codex profile. To uninstall, use `codex plugin remove mux@agent-mux-local`. Remove the catalog separately with `codex plugin marketplace remove agent-mux-local`. Finish active work and preserve any edits first.
 
@@ -31,11 +31,11 @@ For optional background notices and slash aliases, review and trust the plugin's
 
 ```text
 Codex coordinator
-  ├─ Five skills and an optional prompt hook
+  ├─ Five skills and conversation hooks
   └─ hub MCP server over stdio
        └─ Local daemon on a private Unix socket
             ├─ Session records, board, questions and project notes
-            ├─ Git worktrees and blind Arena submissions
+            ├─ Git worktrees and independent Arena reports
             ├─ Loopback dashboard on demand
             └─ agy acp per turn
                  └─ Scoped worker tools for files and team communication
@@ -72,7 +72,19 @@ Inspect with `worker_worktree` or `session_worktree` and `action="diff"`. Mergin
 
 `code_review` creates an independent read-only reviewer. The plugin prepares a patch for uncommitted, base-branch or commit scopes. Uncommitted review includes staged, unstaged and non-ignored untracked files. Use a custom scope to restrict the brief to selected files. Large patches may be truncated. A timed-out review continues in its worker.
 
-`arena_start` starts Antigravity and returns a private prompt for a fresh Codex subagent. The native contestant calls `arena_claim_worktree` for edits and `arena_submit` to submit. Both start from the same commit. The Codex subagent needs permission to edit its assigned worktree under the data directory. Read-only comparisons work without Git. `arena_wait` gives progress. `arena_packet` randomizes the labels, scrubs internal report identifiers and materializes neutral checkouts. The judge verifies both, optionally uses `arena_land`, then locks a decision with `arena_verdict` and learns the identities. `arena_cleanup` removes the checkouts. This is a bias-reduction workflow. Contestant prose, source code and local state can still disclose identity, so use a fresh judge if a contestant leaks details.
+#### Two independent approaches, one result
+
+The coordinator sends the same task to Codex and Antigravity. It waits for both, checks the evidence against the user's requirements and combines useful contributions. Provider names identify the source of each report. Both get the same standard of review.
+
+1. `arena_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It starts Antigravity. Give the returned `workerPrompt` to one fresh Codex subagent. Keep the token private.
+2. The native worker calls `arena_claim_worktree` for edits and finishes with `arena_submit`. The coordinator waits for the native worker so it can record a confirmed launch failure or missing submission with `status="failed"`.
+3. `arena_wait` takes `arenaId` and blocks until both workers finish or the run is cancelled. It returns `results.codex` and `results.antigravity`, including errors for failed workers. Large replies use labeled `sections`. Repeat the call with `page` set to each `nextPage` until it is null. Keep the same `maxDiffBytes` on all pages. A disconnected wait can resume with the same ID.
+4. `readonly` needs no Git repository. In `worktree` mode, both workers start from the same committed HEAD. Inspect the review checkouts, including any files omitted from a truncated diff. To apply a base, call `arena_land` with `provider` set to `codex` or `antigravity`. The default squash stages changes in a clean source checkout. Incorporate useful additions and test the combined result.
+5. `arena_cleanup` removes the checkouts after the work is preserved. To cancel early, stop the native worker first and pass `cancel=true`.
+
+The native worker needs permission to edit the assigned checkout under the data directory. The coordinator uses `wait_agent` before collecting the results. Arena has no deadline. The plugin sets the [Codex MCP request timeout](https://learn.chatgpt.com/docs/extend/mcp) to 24 hours. If it expires, the coordinator resumes waiting with the same Arena ID. Other daemon requests keep their own deadlines.
+
+When enabled, the [Codex hooks](https://learn.chatgpt.com/docs/hooks) block unrelated local tools and premature completion in the coordinating thread while work is pending. Hosted tools such as web search bypass tool hooks, so the skill also requires exclusive foreground waiting. The plugin cannot suspend the host model itself.
 
 ### Local configuration
 

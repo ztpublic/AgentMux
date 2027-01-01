@@ -1,3 +1,4 @@
+import { ArenaWaitClients } from './lib/arena-mcp.mjs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { recordDataDirPointer, resolveDataDir } from './lib/config.mjs';
@@ -11,6 +12,7 @@ const daemon = new DaemonClient({
   daemonScriptPath: fileURLToPath(new URL('./daemon.mjs', import.meta.url)),
 });
 
+const waits = new ArenaWaitClients();
 const resource = {
   uri: APP_URI,
   name: 'AgentMux Dashboard',
@@ -23,7 +25,7 @@ function rpcError(code, message) {
   return { error: { code, message } };
 }
 
-async function dispatch(method, params) {
+async function dispatch(method, params, id) {
   switch (method) {
     case 'initialize':
       return { result: {
@@ -42,6 +44,9 @@ async function dispatch(method, params) {
       return { result: { tools: TOOLS } };
     case 'tools/call':
       if (typeof params.name !== 'string') return rpcError(-32602, 'Tool name required');
+      if (params.name === 'arena_wait') {
+        return { result: await waits.run(id, daemon, client => callTool(client, params.name, params.arguments)) };
+      }
       return { result: await callTool(daemon, params.name, params.arguments) };
     case 'resources/list':
       return { result: { resources: [resource] } };
@@ -74,12 +79,15 @@ async function receive(bytes, framed) {
   }
   const { id, method, params = {} } = message;
   // All supported notifications (including notifications/initialized) are one-way.
-  if (id === undefined) return;
+  if (id === undefined) {
+    if (method === 'notifications/cancelled') waits.cancel(params?.requestId);
+    return;
+  }
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     return send(id, rpcError(-32602, 'Invalid params'), framed);
   }
   try {
-    send(id, await dispatch(method, params), framed);
+    send(id, await dispatch(method, params, id), framed);
   } catch (error) {
     console.error('MCP request failed:', error);
     send(id, rpcError(-32603, error.message || 'Internal error'), framed);
@@ -120,6 +128,7 @@ process.stdin.on('data', chunk => {
   }
 });
 process.stdin.on('end', () => {
+  waits.close();
   if (bodyLength !== undefined || headers.length) send(null, rpcError(-32700, 'Incomplete frame'), true);
   else if (pending.toString('utf8').trim()) void receive(pending, false);
 });

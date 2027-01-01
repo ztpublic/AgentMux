@@ -3,7 +3,7 @@
   "name": "agent-mux",
   "displayName": "AgentMux",
   "version": "0.1.0",
-  "description": "Multiplex and orchestrate external coding agents (starting with OpenAI Codex, designed for Claude Code and Grok) from Antigravity, with session bridging, parallel swarms, a shared mention board, Git worktree isolation, blind cross-model Arena evaluation, adversarial code review, and a live MCP App dashboard.",
+  "description": "Multiplex and orchestrate external coding agents (starting with OpenAI Codex, designed for Claude Code and Grok) from Antigravity, with session bridging, parallel swarms, a shared mention board, Git worktree isolation, independent Arena solutions, adversarial code review, and a live MCP App dashboard.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "/mux-bot Watch a Codex Desktop thread and notify me when its turn ends",

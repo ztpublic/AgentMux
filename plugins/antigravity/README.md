@@ -1,6 +1,6 @@
 # AgentMux — Antigravity Multi-Agent Plugin
 
-An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a lean **Coordinator & Synthesizer** while multiplexing and orchestrating external coding agent workers (currently **OpenAI Codex** over `codex app-server` using `gpt-6.3-astra` at `xhigh` / `max` / `ultra`, and designed to support additional backends such as Claude Code and Grok)—complete with a shared `@mention` board, Git worktree isolation, blind cross-model Arena evaluation, independent adversarial review, and a live interactive MCP App dashboard.
+An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a lean **Coordinator & Synthesizer** while multiplexing and orchestrating external coding agent workers (currently **OpenAI Codex** over `codex app-server` using `gpt-6.3-astra` at `xhigh` / `max` / `ultra`, and designed to support additional backends such as Claude Code and Grok)—complete with a shared `@mention` board, Git worktree isolation, independent Arena solutions, independent adversarial review, and a live interactive MCP App dashboard.
 
 ## Why AgentMux?
 
@@ -42,7 +42,7 @@ Antigravity (Gemini Coordinator)
 | `/mux-bot <request>` | Follow an existing Codex Desktop thread or delegate a new task and get a completion notice in this Antigravity Desktop conversation. |
 | `/mux-swarm <goal>` | Full multi-worker swarm: Gemini decomposes the task, opens the live dashboard, spawns parallel workers on isolated worktrees, coordinates via the shared `@mention` board, verifies diffs with a read-only `@verifier`, lands approved changes, and synthesizes the final result. |
 | `/mux-delegate <task>` | Lightweight 1–N worker delegation for concrete investigation, evidence collection, debugging, or coding without full swarm ceremony. |
-| `/mux-arena <task>` | Blind head-to-head Arena: runs an external agent (currently OpenAI Codex) and an Antigravity (Gemini) subagent on the exact same task in independent Git worktrees, blindly evaluates randomized Candidate A vs Candidate B, lands or combines the best result, and reveals identities only after deciding. |
+| `/mux-arena <task>` | Give Codex and Antigravity the same task. Wait for both, verify the evidence and combine their work. |
 | `/mux-review [scope]` | Independent read-only adversarial code review of uncommitted changes, a base branch, a commit, or custom targets at `xhigh`/`max`. |
 
 ---
@@ -226,27 +226,17 @@ The Sidecar checks complete records every two seconds for questions, `task_compl
 
 **New workers.** Pass `background: true` and a valid `hostConversationId` to `swarm_create`, then use the returned `swarmId` with `worker_spawn`. Background mode requires a recent Sidecar heartbeat, uses the configured write sandbox for writers, and lets the host finish its current turn while workers run. Background swarms do not take over foreground hooks or implicit dispatch. Always pass the background swarm ID for its workers. If the Sidecar goes offline, the Stop hook also waits for background work. Board mentions wait behind pending questions, including when Steer active is checked. The worker can read the queued mentions after answering, and any unread mentions wake it when the turn ends. Use `worker_result` for managed workers. A turn ending never establishes that acceptance criteria passed.
 
-## Blind Cross-Model Arena (`/mux-arena`)
+## Arena (`/mux-arena`)
 
-Run the exact same task in parallel across **OpenAI Codex** and a native **Antigravity subagent** (inheriting the orchestrator's Gemini model), each in an isolated Git worktree pinned to the same `HEAD` commit (or `mode: "readonly"` for analysis/design tasks).
+The coordinator sends the same task to Codex and Antigravity. It waits for both, checks the evidence against the user's requirements and combines useful contributions. Provider names identify the source of each report. Both get the same standard of review.
 
-To prevent self-preference and position bias when the Gemini orchestrator evaluates both solutions:
+1. `arena_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It starts Codex. Give the returned `workerPrompt` to one fresh Antigravity subagent. Keep the token private.
+2. The native worker calls `arena_claim_worktree` for edits and finishes with `arena_submit`. The coordinator waits for the native worker so it can record a confirmed launch failure or missing submission with `status="failed"`.
+3. `arena_wait` takes `arenaId` and blocks until both workers finish or the run is cancelled. It returns `results.codex` and `results.antigravity`, including errors for failed workers. Large replies use labeled `sections`. Repeat the call with `page` set to each `nextPage` until it is null. Keep the same `maxDiffBytes` on all pages. A disconnected wait can resume with the same ID.
+4. `readonly` needs no Git repository. In `worktree` mode, both workers start from the same committed HEAD. Inspect the review checkouts, including any files omitted from a truncated diff. To apply a base, call `arena_land` with `provider` set to `codex` or `antigravity`. The default squash stages changes in a clean source checkout. Incorporate useful additions and test the combined result.
+5. `arena_cleanup` removes the checkouts after the work is preserved. To cancel early, stop the native worker first and pass `cancel=true`.
 
-- **Sealed submission:** Codex runs internally inside the plugin daemon without returning diffs or summaries during `arena_start` / `arena_wait`. The Antigravity contestant submits its report and isolated checkout snapshot via `arena_submit` (using a secret per-run token) and replies to the orchestrator only with `SUBMITTED`. If a contestant accidentally leaks prose in its reply, the skill falls back to a fresh clean-context Blind Judge subagent.
-- **Symmetric blind packet (`arena_packet`):** The daemon flips a cryptographic coin (`crypto.randomInt(2)`) to map the two contestants to **Candidate A** and **Candidate B**, materializes both into neutral worktrees (`candidate-a` / `candidate-b`) with identical branch format, neutral Git identity (`Arena Candidate <candidate@local>`), and identical commit timestamps, removes the raw execution worktrees/branches before judging begins, and scrubs internal paths and runtime IDs from both reports.
-- **Choose, supplement, or combine while blind:** The orchestrator inspects diffs, reads files, or runs tests in either candidate worktree, and can land one candidate outright (`arena_land`) or fold complementary improvements from the other candidate while still blind.
-- **Locked post-decision reveal (`arena_verdict`):** Recording the verdict (`pick_a`, `pick_b`, `base_a_supplement_b`, `base_b_supplement_a`, `combine`, or `neither`) permanently locks the judgment and reveals which candidate was OpenAI Codex and which was Antigravity (Gemini), followed by `arena_cleanup`.
-
-| MCP tool | Behavior |
-|---|---|
-| `arena_start` | Launch Codex in an isolated worktree (or `readonly`) and return `arenaId`, `nativeToken`, and the verbatim `contestantPrompt` for an Antigravity `self` subagent. |
-| `arena_claim_worktree` | Contestant-only fallback: lazily allocate a plugin-managed Git worktree pinned to `baseCommit` if the Antigravity subagent is not already in an isolated checkout. |
-| `arena_submit` | Contestant-only: submit the Antigravity report and snapshot its isolated checkout changes into the daemon without returning details to the orchestrator. |
-| `arena_wait` | Wait for `codex`, `both`, or `any` completion (or check status with `timeoutSeconds: 0`) without leaking outputs, diffs, or mapping. |
-| `arena_packet` | Seal completed contestants into randomized neutral `Candidate A` / `Candidate B` worktrees and return anonymized reports and diffs. |
-| `arena_land` | Squash, merge, or cherry-pick `Candidate A` or `Candidate B` into the source repository with neutral Git metadata (stays blind if called before `arena_verdict`). |
-| `arena_verdict` | Record the blind decision and rationale, lock the verdict, and reveal provider identities. |
-| `arena_cleanup` | Remove all Arena worktrees and branches (pass `cancel: true` to interrupt an active Codex run). |
+The coordinator's [tool hook](https://antigravity.google/docs/hooks/) blocks unrelated tools during the wait and leaves subagents and other conversations free. The hub runs `arena_wait` in the foreground. The [host timeout](https://antigravity.google/docs/mcp/) is disabled for this server. All other daemon requests retain their own deadlines.
 
 ## Configuration (Environment Variables)
 

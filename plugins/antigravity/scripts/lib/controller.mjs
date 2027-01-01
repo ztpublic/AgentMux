@@ -12,7 +12,7 @@ import { SessionManager } from './session-manager.mjs';
 import { SessionSpeed, serviceTier, isFast } from './session-speed.mjs';
 import { SettingsStore } from './settings.mjs';
 import { projectWorkspace, resolveProjectId, sessionDirectories } from './session-project.mjs';
-import { ArenaManager } from './arena.mjs';
+import { ArenaManager } from './arena-codex.mjs';
 
 const now = () => new Date().toISOString();
 const unavailable = error => error.code === -32601 || error.cause?.code === 'ENOENT';
@@ -142,7 +142,6 @@ export class SwarmController {
     this.speed = new SessionSpeed(this.settings, this.config.defaultModel);
     this.bridge = new SessionBridge(this.store);
     this.sessions = new SessionManager(this);
-    this.arenas = new ArenaManager(this);
     this.dataDir = this.store.dataDir;
     this.client = null;
     this.clientInfo = null;
@@ -150,6 +149,7 @@ export class SwarmController {
     this.runs = new Map();
     this.threads = new Map();
     this.worktreeOperations = new Map();
+    this.arenas = new ArenaManager(this);
     this.waiters = new Set();
     this.closed = false;
     // Only the daemon owning the socket constructs a controller. Stale in-flight
@@ -373,14 +373,6 @@ export class SwarmController {
   sessionInterrupt(params) { return this.sessions.control('interrupt', params); }
   sessionHistory(params) { return this.sessions.history(params); }
   uiSession(params) { return this.sessions.ui(params); }
-  arenaStart(params) { return this.arenas.start(params); }
-  arenaClaimWorktree(params) { return this.arenas.claimWorktree(params); }
-  arenaSubmit(params) { return this.arenas.submit(params); }
-  arenaWait(params) { return this.arenas.wait(params); }
-  arenaPacket(params) { return this.arenas.packet(params); }
-  arenaVerdict(params) { return this.arenas.verdict(params); }
-  arenaLand(params) { return this.arenas.land(params); }
-  arenaCleanup(params) { return this.arenas.cleanup(params); }
   async turnPage(threadId, cursor) {
     return (await this.#ensureClient()).request('thread/items/list',
       { threadId, cursor, limit: 50, sortDirection: 'desc', deferImages: true }, 12000);

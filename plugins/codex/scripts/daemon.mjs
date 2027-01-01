@@ -71,7 +71,7 @@ let lastActivity = Date.now();
 let inFlight = 0;
 let stopping = false;
 
-async function dispatch(line) {
+async function dispatch(line, signal) {
   let request;
   try {
     request = JSON.parse(line);
@@ -98,7 +98,7 @@ async function dispatch(line) {
     }
     if (routes.has(method)) validateTool(routes.get(method), params);
     const owner = method.startsWith('arena') ? controller.arenas : controller;
-    return { id, result: await owner[method](params) };
+    return { id, result: await (method === 'arenaWait' ? owner.arenaWait(params, signal) : owner[method](params)) };
   } catch (error) {
     return { id, error: { code: error.code ?? -32000, message: error.message } };
   } finally {
@@ -111,7 +111,11 @@ const server = net.createServer(socket => {
   clients.add(socket);
   socket.setEncoding('utf8');
   socket.on('error', () => socket.destroy());
-  socket.once('close', () => clients.delete(socket));
+  const connection = new AbortController();
+  socket.once('close', () => {
+    connection.abort();
+    clients.delete(socket);
+  });
   let buffer = '';
   socket.on('data', chunk => {
     const lines = (buffer + chunk).split('\n');
@@ -119,7 +123,7 @@ const server = net.createServer(socket => {
     for (const line of lines) {
       if (!line.trim()) continue;
       // A workerWait on this connection must not block a subsequent steer.
-      dispatch(line).then(response => {
+      dispatch(line, connection.signal).then(response => {
         if (socket.writable) socket.write(JSON.stringify(response) + '\n');
       }).catch(error => socket.destroy(error));
     }

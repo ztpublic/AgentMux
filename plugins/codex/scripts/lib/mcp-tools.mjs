@@ -1,3 +1,4 @@
+import { arenaPage } from './arena-mcp.mjs';
 import { readMemory, writeMemory } from './project-memory.mjs';
 
 const string = { type: 'string' };
@@ -22,7 +23,6 @@ const worktree = { action: choice('diff', 'merge', 'cleanup'), strategy: choice(
 const timeoutSeconds = { ...count, maximum: 300 };
 const arenaId = string;
 const arenaToken = string;
-const arenaOutcome = choice('pick_a', 'pick_b', 'base_a_supplement_b', 'base_b_supplement_a', 'combine', 'neither');
 const boardRead = { sinceSeq: count, limit: { ...count, maximum: 200 } };
 const boardPost = { text: { ...string, maxLength: 8000 }, kind: choice('message', 'brief', 'review', 'blocker') };
 
@@ -96,23 +96,19 @@ export const TOOLS = [
   tool('code_review', 'Start a fresh read-only Antigravity review. Use worker_wait on timeout.',
     { workspace, target: choice('uncommitted', 'baseBranch', 'commit', 'custom'), baseBranch: string, commit: string,
       customPrompt: string, effort, model: string, timeoutSeconds, swarmId, hostConversationId }, ['workspace']),
-  tool('arena_start', 'Launch Antigravity and get the sealed prompt for a separate native Codex contestant.',
-    { workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId }, ['workspace', 'task']),
-  tool('arena_claim_worktree', 'Contestant only. Allocate the isolated checkout pinned to the arena base.',
+  tool('arena_start', 'Launch Antigravity on a task and get workerPrompt for one fresh Codex subagent. Pass the current root conversation ID.',
+    { workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId },
+    ['workspace', 'task', 'hostConversationId']),
+  tool('arena_claim_worktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
     { arenaId, token: arenaToken }, ['arenaId', 'token']),
-  tool('arena_submit', 'Contestant only. Seal the native Codex submission without exposing it to the coordinator.',
+  tool('arena_submit', 'Submit the native worker report or record a confirmed failure.',
     { arenaId, token: arenaToken, workspacePath: string, status: choice('completed', 'failed'),
       summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['arenaId', 'token']),
-  tool('arena_wait', 'Check progress without revealing submissions.', {
-    arenaId, waitFor: choice('antigravity', 'both', 'any'), timeoutSeconds }, ['arenaId']),
-  tool('arena_packet', 'Prepare shuffled anonymous reports and neutral checkouts for blind judging.',
-    { arenaId, maxDiffBytes: { ...count, maximum: 200000 }, allowPartial: flag }, ['arenaId']),
-  tool('arena_verdict', 'Lock the verdict and reveal contestant identities.',
-    { arenaId, outcome: arenaOutcome, rationale: string, strengthsA: string, strengthsB: string, combinationPlan: string },
-    ['arenaId', 'outcome', 'rationale']),
-  tool('arena_land', 'Land the selected anonymous candidate.',
-    { arenaId, candidate: choice('A', 'B'), strategy: worktree.strategy }, ['arenaId', 'candidate']),
-  tool('arena_cleanup', 'Remove Arena checkouts and branches. cancel interrupts a running contestant.',
+  tool('arena_wait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same arenaId before combining.',
+    { arenaId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['arenaId']),
+  tool('arena_land', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
+    { arenaId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['arenaId', 'provider']),
+  tool('arena_cleanup', 'Remove Arena checkouts. Stop the native subagent before cancelling a running Arena.',
     { arenaId, cancel: flag }, ['arenaId']),
 ];
 
@@ -157,6 +153,7 @@ export async function callTool(daemon, name, args = {}, token) {
     if (token) data = await daemon.call('workerTool', { token, name, args });
     else if (method === 'projectMemoryRead') data = readMemory(daemon.dataDir, args.workspace);
     else if (method === 'projectMemoryWrite') data = await writeMemory(daemon.dataDir, args.workspace, args);
+    else if (method === 'arenaWait') data = arenaPage(await daemon.call(method, args), args.page);
     else data = await daemon.call(method, args, { timeoutMs: 350000 });
     return { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data };
   } catch (error) {

@@ -1,3 +1,4 @@
+import { arenaPage } from './arena-mcp.mjs';
 import { getConfig } from './config.mjs';
 import { dispatchPolicy, memoryPolicy } from './dispatch-policy.mjs';
 import { archivePage, changeArchive } from './dashboard-archive.mjs';
@@ -21,8 +22,7 @@ const workspace = { ...string, description: 'Absolute path to the workspace.' };
 const hostConversationId = { ...string, description: 'Root Antigravity conversation ID for scoped hooks.' };
 const swarmId = string;
 const arenaId = string;
-const arenaToken = { ...string, description: 'Secret contestant token returned by arena_start.' };
-const arenaOutcome = choice('pick_a', 'pick_b', 'base_a_supplement_b', 'base_b_supplement_a', 'combine', 'neither');
+const arenaToken = { ...string, description: 'Secret worker token returned by arena_start.' };
 const name = { ...string, description: 'Worker name without @.' };
 const worker = { swarmId, name };
 const session = { threadId: string, hostConversationId };
@@ -137,32 +137,20 @@ export const TOOLS = [
     baseBranch: string, commit: string, customPrompt: string, effort,
     timeoutSeconds: { ...count, default: 240, maximum: 300 }, swarmId, hostConversationId,
   }, ['workspace']),
-  tool('arena_start', 'arenaStart', 'Start a blind head-to-head Arena run: launches OpenAI Codex in an isolated worktree (or readonly) and returns arenaId, nativeToken, and contestantPrompt for an Antigravity self subagent. Never reveals Candidate A/B mapping.', {
-    workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string,
-    allowSubagents: flag, hostConversationId,
-  }, ['workspace', 'task']),
-  tool('arena_claim_worktree', 'arenaClaimWorktree', 'Contestant-only tool: allocate an isolated Git worktree pinned to baseCommit when not already running in an isolated checkout. Requires the secret arena token.', {
-    arenaId, token: arenaToken,
-  }, ['arenaId', 'token']),
-  tool('arena_submit', 'arenaSubmit', 'Contestant-only tool: submit the Antigravity contestant report and snapshot its isolated worktree changes into the blind arena without leaking details to the orchestrator.', {
-    arenaId, token: arenaToken, workspacePath: string, status: choice('completed', 'failed'),
-    summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string,
-  }, ['arenaId', 'token']),
-  tool('arena_wait', 'arenaWait', 'Wait for arena contestant completion without leaking diffs, summaries, or identity mapping. Pass timeoutSeconds: 0 for an immediate status check.', {
-    arenaId, waitFor: choice('codex', 'both', 'any'), timeoutSeconds: { ...count, default: 120, maximum: 300 },
-  }, ['arenaId']),
-  tool('arena_packet', 'arenaPacket', 'Seal completed arena submissions into symmetric, randomly ordered neutral Candidate A and Candidate B worktrees and return anonymized reports and diffs for blind judging.', {
-    arenaId, maxDiffBytes: { ...count, default: 100000, maximum: 200000 }, allowPartial: flag,
-  }, ['arenaId']),
-  tool('arena_verdict', 'arenaVerdict', 'Record the blind decision and rationale (pick A/B, base+supplement, combine, or neither), lock the verdict, and reveal which candidate was Codex vs Antigravity.', {
-    arenaId, outcome: arenaOutcome, rationale: string, strengthsA: string, strengthsB: string, combinationPlan: string,
-  }, ['arenaId', 'outcome', 'rationale']),
-  tool('arena_land', 'arenaLand', 'Merge, squash, or cherry-pick Candidate A or Candidate B into the source repository using neutral Git metadata (stays blind if called before arena_verdict).', {
-    arenaId, candidate: choice('A', 'B'), strategy: choice('squash', 'merge', 'cherry-pick'),
-  }, ['arenaId', 'candidate']),
-  tool('arena_cleanup', 'arenaCleanup', 'Clean up all worktrees and branches for an arena run (pass cancel: true to interrupt an active Codex contestant).', {
-    arenaId, cancel: flag,
-  }, ['arenaId']),
+  tool('arena_start', 'arenaStart', 'Launch Codex on a task and get workerPrompt for one fresh Antigravity subagent. Pass the current root conversation ID.',
+    { workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId },
+    ['workspace', 'task', 'hostConversationId']),
+  tool('arena_claim_worktree', 'arenaClaimWorktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
+    { arenaId, token: arenaToken }, ['arenaId', 'token']),
+  tool('arena_submit', 'arenaSubmit', 'Submit the native worker report or record a confirmed failure.',
+    { arenaId, token: arenaToken, workspacePath: string, status: choice('completed', 'failed'),
+      summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['arenaId', 'token']),
+  tool('arena_wait', 'arenaWait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same arenaId before combining.',
+    { arenaId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['arenaId']),
+  tool('arena_land', 'arenaLand', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
+    { arenaId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['arenaId', 'provider']),
+  tool('arena_cleanup', 'arenaCleanup', 'Remove Arena checkouts. Stop the native subagent before cancelling a running Arena.',
+    { arenaId, cancel: flag }, ['arenaId']),
   tool('open_board', 'uiSnapshot', 'Open the live AgentMux dashboard. Pass your root hostConversationId for this bot. Omit both IDs for the global dashboard.',
     { swarmId, hostConversationId }, [], dashboard),
   tool('ui_snapshot', 'uiSnapshot', 'Refresh dashboard data.', { swarmId, hostConversationId, scopeFromSwarm: flag, sessionPage: count, archived: flag, dashboardView }, [], appOnly),
@@ -336,13 +324,11 @@ export async function callTool(daemonClient, name, args = {}) {
       args = { ...args, timeoutSeconds: args.timeoutSeconds ?? 120 };
       options = { timeoutMs: (args.timeoutSeconds + 30) * 1000 };
     }
-    if (route.method === 'arenaWait') {
-      args = { ...args, timeoutSeconds: args.timeoutSeconds ?? 120 };
-      options = { timeoutMs: (args.timeoutSeconds + 30) * 1000 };
-    }
     if (route.method === 'codeReview') options = { timeoutMs: ((args.timeoutSeconds || 240) + 30) * 1000 };
     // Task excerpts are for the app-only refresh, never the model-facing tool result.
     const raw = await daemonClient.call(route.method, name === 'open_board' ? { ...args, opening: true } : args, options);
+    if (route.method === 'arenaWait') return jsonResult(arenaPage(raw, args.page));
+    if (route.method.startsWith('arena')) return jsonResult(raw);
     if (route.method === 'uiSnapshot' && raw && !raw.error) {
       archivePage(daemonClient.dataDir, raw, args.archived);
       sessionUsage.decorate(raw);
@@ -360,7 +346,7 @@ export async function callTool(daemonClient, name, args = {}) {
       data = compact({ ...base, truncated: true, sessionWarning: 'Session controls hidden on this large board. Swarm controls are still available.' });
     }
     if (data.error) return result(String(data.error), data, true);
-    if (['sessionList', 'sessionStatus', 'sessionHistory'].includes(route.method) || route.method.startsWith('arena')) return jsonResult(data);
+    if (['sessionList', 'sessionStatus', 'sessionHistory'].includes(route.method)) return jsonResult(data);
     return result(summary(route.method, args, data) + (data.truncated ? '\n[Result shortened]' : ''), data);
   } catch (error) {
     const message = clip(error.message || String(error), 1000);
