@@ -1,3 +1,4 @@
+import { combineProviders, providerOptions } from './settings.mjs';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,7 +9,7 @@ import {
 } from './worktrees.mjs';
 
 // Both plugins ship this module so each can be installed on its own.
-const providers = ['codex', 'antigravity'];
+const legacyPair = ['codex', 'antigravity'];
 const done = slot => ['completed', 'failed', 'cancelled'].includes(slot.status);
 const closed = run => ['cleaned', 'cancelled'].includes(run.status);
 const text = value => typeof value === 'string' ? value.trim() : '';
@@ -27,6 +28,7 @@ export function parseCombineReport(output) {
   const json = raw.match(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i)?.[1] ?? raw;
   try {
     const input = JSON.parse(json);
+    if (typeof input?.summary === 'number') input.summary = String(input.summary);
     if (typeof input?.summary === 'string') return normalizeCombineReport(input);
   } catch { /* A plain text answer is still usable. */ }
   return normalizeCombineReport({ summary: raw });
@@ -58,6 +60,7 @@ function workerPrompt(run) {
 }
 
 function checkNative(run, token) {
+  if (!run.nativeToken || !run.providers.includes(run.host)) throw new Error('No native worker in this Combine run.');
   const expected = Buffer.from(run.nativeToken);
   const provided = Buffer.from(typeof token === 'string' ? token : '');
   if (!provided.length || expected.length !== provided.length || !timingSafeEqual(expected, provided)) throw new Error('Invalid Combine token.');
@@ -65,7 +68,7 @@ function checkNative(run, token) {
 }
 
 function redact(run, value) {
-  const secrets = [run.nativeToken, ...providers.flatMap(p => [run[p].threadId, run[p].turnId])].filter(Boolean);
+  const secrets = [run.nativeToken, ...run.providers.flatMap(p => [run[p].threadId, run[p].turnId])].filter(Boolean);
   const clean = str => {
     for (const secret of secrets) str = str.replaceAll(secret, '<redacted>');
     for (const p of run.paths) str = str.replaceAll(p, '<worktree>');
@@ -80,10 +83,10 @@ function redact(run, value) {
 // Serialize mutations, never waits. A native submission, cancellation or worker
 // failure must be able to wake every waiter, including a reconnected MCP client.
 export class Combine {
-  constructor({ dataDir, runAgent, host = 'codex', worktreeOperations = new Map(), prepare = opts => opts }) {
+  constructor({ dataDir, runAgent, host = 'codex', settings, worktreeOperations = new Map(), prepare = opts => opts }) {
     this.root = path.join(dataDir, 'combine');
     this.host = host;
-    this.external = host === 'codex' ? 'antigravity' : 'codex';
+    this.settings = settings;
     this.prepare = prepare;
     this.runAgent = runAgent;
     this.worktreeOperations = worktreeOperations;
@@ -116,12 +119,17 @@ export class Combine {
     if (!fs.existsSync(file)) throw new Error('Unknown Combine run: ' + id);
     const run = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (run.host !== this.host) throw new Error('This Combine run belongs to another host.');
-    if (run.status === 'running' && !done(run[this.external]) && !this.workers.has(id)) {
-      run[this.external].status = 'failed';
-      run[this.external].error = 'Daemon restarted before the worker finished.';
-      this.#save(run);
-    } else if (run.status === 'running' && !this.active.has(id)) {
-      this.#track(run, true);
+    run.providers ??= legacyPair;
+    if (run.status === 'running') {
+      let changed = false;
+      for (const p of run.providers) {
+        if (p === this.host || done(run[p]) || this.workers.has(id + '/' + p)) continue;
+        run[p].status = 'failed';
+        run[p].error = 'Daemon restarted before the worker finished.';
+        changed = true;
+      }
+      if (changed) this.#save(run);
+      else if (!this.active.has(id)) this.#track(run, true);
     }
     return run;
   }
@@ -133,7 +141,7 @@ export class Combine {
   }
 
   #save(run) {
-    if (run.status === 'running' && providers.every(p => done(run[p]))) run.status = 'ready';
+    if (run.status === 'running' && run.providers.every(p => done(run[p]))) run.status = 'ready';
     const file = this.#file(run.combineId);
     fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
     atomicWrite(file, JSON.stringify(run, null, 2) + '\n');
@@ -160,7 +168,7 @@ export class Combine {
     });
   }
 
-  async combineStart({ workspace, task, title, mode = 'worktree', model, effort, hostConversationId }) {
+  async combineStart({ workspace, task, title, mode = 'worktree', model, effort, hostConversationId, providers: requested }) {
     if (!workspace || !path.isAbsolute(workspace) || !fs.statSync(workspace, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error('An existing absolute workspace directory is required.');
     }
@@ -169,61 +177,78 @@ export class Combine {
     if (hostConversationId !== undefined && !/^[a-zA-Z0-9_-]{1,128}$/.test(hostConversationId)) {
       throw new Error('Invalid host conversation ID.');
     }
-    const options = this.prepare({ model, effort });
+    const providers = combineProviders(requested ?? this.settings?.get('providers.combine') ?? legacyPair);
+    const native = providers.includes(this.host);
+    const external = providers.filter(p => p !== this.host);
     const combineId = randomUUID();
     const run = {
       combineId, title: text(title || task.split('\n')[0]).slice(0, 120), task, workspace, hostConversationId,
       mode, status: 'running', baseCommit: null, createdAt: new Date().toISOString(), paths: [],
-      host: this.host, nativeToken: randomBytes(16).toString('hex'),
-      [this.external]: { status: 'working', ...options }, [this.host]: { status: 'pending' },
+      host: this.host, providers,
+      ...(native && { nativeToken: randomBytes(16).toString('hex'), [this.host]: { status: 'pending' } }),
     };
-    const external = run[this.external];
-    let dirtySourceWarning;
-    if (mode === 'worktree') {
-      const source = await inspectGitWorkspace(workspace);
-      if (!source.headCommit) throw new Error('Combine requires a Git repository with an initial commit. Use readonly for analysis.');
-      run.repoRoot = source.repoRoot;
-      run.baseCommit = source.headCommit;
-      run.relativeSubdir = source.relativeSubdir;
-      if (source.isDirty) dirtySourceWarning = 'Both workers start at HEAD and exclude uncommitted edits. Landing requires a clean source checkout.';
-      external.worktree = await this.#checkout(run, 'work', this.external);
+    // Legacy model/effort overrides belong to the original external provider.
+    // Never send a Codex or agy model identifier to Grok in a mixed run.
+    for (const provider of external) {
+      const overrides = external.length === 1 || provider !== 'grok' ? { model, effort } : {};
+      const options = providerOptions(this.settings, provider, overrides);
+      run[provider] = { status: 'working', ...this.prepare(options, provider) };
     }
-
+    let dirtySourceWarning;
     try {
+      if (mode === 'worktree') {
+        const source = await inspectGitWorkspace(workspace);
+        if (!source.headCommit) throw new Error('Combine requires a Git repository with an initial commit. Use readonly for analysis.');
+        run.repoRoot = source.repoRoot;
+        run.baseCommit = source.headCommit;
+        run.relativeSubdir = source.relativeSubdir;
+        if (source.isDirty) dirtySourceWarning = 'All workers start at HEAD and exclude uncommitted edits. Landing requires a clean source checkout.';
+        for (const provider of external) run[provider].worktree = await this.#checkout(run, 'work', provider);
+      }
       this.#save(run);
     } catch (error) {
-      if (external.worktree) await cleanupWorktree(external.worktree);
+      for (const p of external) if (run[p].worktree) await cleanupWorktree({ ...run[p].worktree, bestEffort: true });
       throw error;
     }
+    for (const provider of external) this.#launch(run, provider);
 
+    return {
+      combineId, title: run.title, mode, providers, baseCommit: run.baseCommit,
+      ...(native && { nativeToken: run.nativeToken, workerPrompt: workerPrompt(run) }),
+      ...(dirtySourceWarning && { dirtySourceWarning }),
+      nextStep: native
+        ? 'Launch one fresh ' + this.host + ' subagent with workerPrompt. Wait for it and call combine_wait.'
+        : 'All selected workers have launched. Call combine_wait now.',
+    };
+  }
+
+  #launch(run, provider) {
+    const { combineId, task, mode } = run;
+    const { model, effort, worktree } = run[provider];
+    const key = combineId + '/' + provider;
     const controller = new AbortController();
     const result = Promise.resolve().then(() => this.runAgent({
-      workspace: external.worktree?.workerCwd ?? workspace, mode, ...options, signal: controller.signal,
+      workspace: worktree?.workerCwd ?? run.workspace, mode, model, effort, provider, signal: controller.signal,
       task, instructions: instructions(mode),
       message: [task, '', instructions(mode),
-        'Use agent_mux_board workspace_search for file searches and native file tools for the rest. Never invoke a terminal. Return only one JSON object with the report fields.',
+        provider === 'antigravity' ? 'Use agent_mux_board workspace_search for file searches and native file tools for the rest.' : '',
+        'Never invoke a terminal. Return only one JSON object with the report fields.',
       ].join('\n'),
-    })).then(({ text, threadId, turnId, model: selectedModel }) => {
+    })).then(({ text, threadId, turnId, model: selectedModel, effort: selectedEffort }) => {
       const report = parseCombineReport(text);
       if (!report.summary) throw new Error('Worker returned an empty report.');
-      return { status: 'completed', threadId, turnId, model: selectedModel ?? options.model, report };
+      return { status: 'completed', threadId, turnId, model: selectedModel ?? model, effort: selectedEffort ?? effort, report };
     }).catch(error => ({ status: 'failed', error: text(error?.message) || 'Worker failed.' }));
-    this.workers.set(combineId, { controller, result });
+    this.workers.set(key, { controller, result });
     result.then(completion => this.#locked(combineId, current => {
       if (closed(current)) return;
-      Object.assign(current[this.external], completion);
+      Object.assign(current[provider], completion);
       this.#save(current);
     })).catch(error => {
       console.error('Combine completion could not be saved:', error.message);
       for (const notify of this.waiters) notify(combineId, error);
       try { this.#track(run, false); } catch { this.active.delete(combineId); }
-    }).finally(() => this.workers.delete(combineId));
-
-    return {
-      combineId, title: run.title, mode, baseCommit: run.baseCommit, nativeToken: run.nativeToken,
-      workerPrompt: workerPrompt(run), ...(dirtySourceWarning && { dirtySourceWarning }),
-      nextStep: 'Launch one fresh ' + this.host + ' subagent with workerPrompt. Wait in the foreground until both workers finish.',
-    };
+    }).finally(() => this.workers.delete(key));
   }
 
   combineClaimWorktree({ combineId, token }) {
@@ -306,7 +331,8 @@ export class Combine {
     }
     return this.#locked(combineId, async current => {
       if (closed(current)) return { combineId, status: current.status };
-      if (!providers.every(p => done(current[p]))) throw new Error('Both workers must finish before review.');
+      const { providers } = current;
+      if (!providers.every(p => done(current[p]))) throw new Error('All workers must finish before review.');
       if (!current.snapshots) await this.#seal(current);
       await this.#remove(current, providers.map(p => current[p]));
       const results = {};
@@ -332,7 +358,7 @@ export class Combine {
   async #seal(run) {
     const snapshots = {};
     try {
-      for (const provider of providers) {
+      for (const provider of run.providers) {
         const slot = run[provider];
         if (!slot.worktree) continue;
         for (const p of [slot.worktree.workerCwd, slot.worktree.worktreeRoot]) {
@@ -375,7 +401,7 @@ export class Combine {
   combineLand({ combineId, provider, strategy = 'squash' }) {
     return this.#locked(combineId, async run => {
       if (run.mode !== 'worktree') throw new Error('Read-only runs have no worktrees to land.');
-      if (!providers.includes(provider) || !run.snapshots || closed(run)) throw new Error('Call combine_wait and select a completed provider.');
+      if (!run.providers.includes(provider) || !run.snapshots || closed(run)) throw new Error('Call combine_wait and select a completed provider.');
       if (run.landed) throw new Error('A base has already been landed.');
       const snapshot = run.snapshots[provider];
       if (!snapshot?.worktree) throw new Error('Worker did not finish successfully.');
@@ -407,11 +433,10 @@ export class Combine {
       if (run.status === 'running' && !cancel) {
         throw new Error('Workers still running. Wait or stop the native agent and pass cancel: true.');
       }
-      const worker = this.workers.get(combineId);
-      if (worker && !done(run[this.external])) {
-        worker.controller.abort();
-        await worker.result;
-      }
+      const { providers } = run;
+      const active = providers.map(p => this.workers.get(combineId + '/' + p)).filter(Boolean);
+      for (const worker of active) worker.controller.abort();
+      await Promise.allSettled(active.map(worker => worker.result));
       for (const provider of providers) if (!done(run[provider])) run[provider].status = 'cancelled';
       if (!closed(run)) run.status = cancel ? 'cancelled' : 'cleaned';
       this.#save(run);

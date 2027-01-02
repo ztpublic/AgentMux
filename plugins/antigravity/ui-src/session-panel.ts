@@ -1,5 +1,5 @@
 export type Session = {
-  board?: 'native' | 'relay' | 'none'; swarmId?: string; sandbox?: string;
+  provider?: string; board?: 'native' | 'relay' | 'none'; swarmId?: string; sandbox?: string;
   threadId: string; turnId?: string; title?: string; workspace: string; projectWorkspace?: string; status: string;
   parentThreadId?: string; allowQueue?: boolean; source: 'desktop' | 'worker'; name?: string;
   lastActivity?: string; issue?: string; taskSummary?: string; runStartedAt?: string; runEndedAt?: string;
@@ -11,6 +11,8 @@ export type Session = {
     canArchive?: boolean; archived?: boolean; nextFast?: boolean; speedPending?: boolean };
 };
 
+export const providerLabel = (id?: string) => id === 'codex' ? 'GPT · Codex'
+  : id === 'antigravity' ? 'Gemini · Antigravity' : id === 'grok' ? 'Grok' : undefined;
 export const accessLabel = (sandbox?: string) => sandbox === 'danger-full-access' ? 'Full access'
   : sandbox === 'workspace-write' ? 'Workspace write' : sandbox === 'read-only' ? 'Read only' : '';
 
@@ -49,7 +51,7 @@ export function sessionPanel(request: Request, refresh: () => void, openDesktop:
     const checkout = get('session-checkout');
     checkout.hidden = session.source !== 'worker' || project === session.workspace;
     checkout.textContent = checkout.hidden ? '' : 'Worktree · ' + session.workspace;
-    get('session-subtitle').textContent = [project.split('/').at(-1), accessLabel(session.sandbox), status, session.threadId.slice(-8)].filter(Boolean).join(' · ');
+    get('session-subtitle').textContent = [project.split('/').at(-1), providerLabel(session.provider), accessLabel(session.sandbox), status, session.threadId.slice(-8)].filter(Boolean).join(' · ');
     interrupt.hidden = !c?.canInterrupt;
     interrupt.textContent = confirmation ? 'Confirm interrupt' : 'Interrupt';
     interrupt.disabled = pending;

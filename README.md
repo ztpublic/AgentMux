@@ -1,6 +1,6 @@
 # AgentMux
 
-**AgentMux** is a multi-agent multiplexer and orchestration suite for coding agents — letting one host agent coordinate, bridge, delegate, review, and combine work from external coding agents (such as **OpenAI Codex**, **Claude Code**, **Grok**, and more) with isolated Git worktrees, a shared `@mention` board, persistent session notifications, and a live interactive dashboard.
+**AgentMux** lets Codex or Antigravity coordinate GPT, Gemini and Grok workers. Workers can collaborate on a shared `@mention` board or solve a task independently in isolated Git worktrees. A live dashboard shows sessions, messages, logs and diffs.
 
 ## Repository Structure
 
@@ -8,14 +8,26 @@ Each host platform lives in its own self-contained plugin directory under `plugi
 
 | Host Plugin | Path | Status | Commands |
 |---|---|---|---|
-| **Antigravity** | [`plugins/antigravity/`](plugins/antigravity/) | Available (OpenAI Codex backend; extensible to Claude Code, Grok, etc.) | `/mux-bot`, `/mux-swarm`, `/mux-delegate`, `/mux-combine`, `/mux-review` |
-| **Codex** | [`plugins/codex/`](plugins/codex/) | Available (Antigravity via `agy acp`) | `$mux:bot`, `$mux:swarm`, `$mux:delegate`, `$mux:combine`, `$mux:review` |
+| **Antigravity** | [`plugins/antigravity/`](plugins/antigravity/) | Available | `/mux-bot`, `/mux-swarm`, `/mux-delegate`, `/mux-combine`, `/mux-review` |
+| **Codex** | [`plugins/codex/`](plugins/codex/) | Available | `$mux:bot`, `$mux:swarm`, `$mux:delegate`, `$mux:combine`, `$mux:review` |
 | **Claude Code** | `plugins/claude-code/` | Planned | — |
 | **Grok** | `plugins/grok/` | Planned | — |
 
+## Choose workers
+
+Open the board’s gear → **Plugin settings → Subagents** in either plugin. Set one default each for **Swarm**, **Delegate**, **Bot** and **Review**. Choose any two or all three workers for **Combine**. The plugins save their settings separately. Changes apply to new assignments.
+
+| Worker | Provider ID | Local CLI |
+|---|---|---|
+| GPT | `codex` | `codex` |
+| Gemini | `antigravity` | `agy` |
+| Grok | `grok` | `grok` |
+
+Sign in to the CLIs you intend to use. For Grok, run `grok login` once if needed. Grok is optional. The default single worker is Gemini in Codex and GPT in Antigravity.
+
 ## Combine
 
-Use `$mux:combine` in Codex or `/mux-combine` in Antigravity when you want independent approaches to the same question. The coordinator waits for both workers, verifies important points and delivers one answer or implementation. It closes with a brief explanation of whose work it used and why.
+The default pair is GPT and Gemini. Select **Grok** alongside them, then run `$mux:combine` in Codex or `/mux-combine` in Antigravity. Each selected worker receives the same task. The coordinator waits for the reports, checks the evidence, integrates useful changes and explains which contributions it used. If you choose a pair that excludes the host, the host still coordinates and synthesizes the result.
 
 ## Quick Start (Codex Plugin)
 
@@ -26,7 +38,7 @@ codex plugin marketplace add "$PWD"
 codex plugin add mux@agent-mux-local
 ```
 
-In a new Codex conversation, select `$mux:delegate` and describe a task. Codex coordinates the work and calls Antigravity through the plugin's local MCP server. See the [Codex plugin guide](plugins/codex/README.md) for all five skills, worktree behavior, background updates and permissions.
+In a new Codex conversation, select `$mux:delegate` and describe a task. Codex coordinates Antigravity workers and opens the live board beside the chat on supported desktop clients. See the [Codex plugin guide](plugins/codex/README.md) for all five skills, the board, worktrees and permissions.
 
 ## Quick Start (Antigravity Plugin)
 
@@ -47,12 +59,12 @@ agy plugin install https://github.com/ztpublic/AgentMux/tree/main/plugins/antigr
 
 ## Development
 
-Both plugins run without runtime npm dependencies. Only rebuilding the Antigravity dashboard needs a dependency install.
+Both plugins run without runtime npm dependencies. Rebuilding the dashboards and their shared settings dialog requires development dependencies.
 
 ```bash
 npm --prefix plugins/antigravity install   # Dev dependencies (@modelcontextprotocol/ext-apps, esbuild)
-npm run build:ui                           # Compiles ui-src/ -> self-contained ui/board.html
-npm test                                   # Runs both offline test suites
+npm run build:ui                           # Builds both self-contained board.html files
+npm test                                   # Runs both plugin suites and cross-host provider tests
 npm run test:live                          # Runs live integration tests against local codex app-server
 npm run test:live:codex                    # Runs real Antigravity turns through an isolated Codex install
 npm run validate                           # Checks both plugins with their host CLIs

@@ -41,7 +41,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   switch (method) {
-    case 'initialize': answer(id, { protocolVersion: 1 }); break;
+    case 'initialize': answer(id, { protocolVersion: 1,
+      ...(process.env.MOCK_HOLD_CLOSE && { agentCapabilities: { sessionCapabilities: { close: {} } } }),
+    }); break;
+    case 'session/close':
+      assert.equal(params.sessionId, sessionId);
+      writeFileSync(process.env.MOCK_TRACE, 'closing');
+      break;
     case 'session/list':
       answer(id, {
         sessions: [
@@ -71,7 +77,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         sessionId,
         models: {
           currentModelId: model,
-          availableModels: ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-high'].map(modelId => ({ modelId })),
+          availableModels: ['gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-high',
+            ...(process.env.MOCK_EFFORTLESS ? ['gemini-pro-orchestrator-neon'] : [])].map(modelId => ({ modelId })),
         },
         configOptions: [{ category: 'thought_level', currentValue: 'high' }],
       });

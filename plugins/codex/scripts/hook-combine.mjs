@@ -7,7 +7,7 @@ function guard({ session_id, agent_id, hook_event_name, tool_name, tool_input, s
   if (agent_id || stop_hook_active) return;
   const id = waitingCombineId(resolveDataDir(), session_id);
   if (!id) return;
-  const reason = 'Combine run ' + id + ' is active. Wait for the native worker and call combine_wait in the foreground. Use combine_cleanup with cancel=true to cancel.';
+  const reason = 'Combine run ' + id + ' is active. Wait for any requested native worker and call combine_wait in the foreground. Use combine_cleanup with cancel=true to cancel.';
   if (hook_event_name === 'Stop') return { decision: 'block', reason };
   if (hook_event_name !== 'PreToolUse' || !tool_name) return;
 

@@ -1,7 +1,7 @@
 {
   "name": "agent-mux-antigravity",
   "version": "0.1.0",
-  "description": "Antigravity plugin for AgentMux: multiplex and orchestrate external coding agents (starting with OpenAI Codex) with session bridging, parallel swarms, a shared board, Git worktree isolation, a Combine mode for independent solutions, adversarial review, and a live MCP App dashboard.",
+  "description": "Coordinate GPT, Gemini and Grok workers from Antigravity with per-task settings, parallel swarms, independent reviews and two- or three-way Combine.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/ztpublic/AgentMux#readme",

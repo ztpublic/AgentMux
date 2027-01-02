@@ -233,6 +233,9 @@ export class CodexAppServerClient extends EventEmitter {
     if (child) {
       child.stdin.end();
       child.kill();
+      const kill = setTimeout(() => child.kill('SIGKILL'), 2000);
+      kill.unref();
+      child.once('close', () => clearTimeout(kill));
     }
   }
 }

@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { SettingsStore, providerFields } from './settings.mjs';
+import { ProviderCatalog } from './provider-catalog.mjs';
 import { Combine } from './combine.mjs';
 import { buildMentionGraph, formatMessagesForWorker, parseMentions } from './board.mjs';
 import { Dashboard } from './dashboard.mjs';
@@ -12,14 +14,26 @@ import { getWorktreeDiff } from './worktrees.mjs';
 export class SwarmController extends SessionManager {
   constructor(options) {
     super(options);
+    this.settings = new SettingsStore(this.store, {
+      fields: providerFields('codex'), runtime: values => this.catalog.runtime(values),
+    });
+    this.catalog = new ProviderCatalog({
+      host: 'codex', settings: this.settings,
+      probes: {
+        codex: signal => this.adapters.codex?.inspectCatalog?.({ signal }),
+        antigravity: signal => this.adapters.antigravity?.inspectCatalog?.({ signal }),
+        grok: signal => this.adapters.grok?.inspectCatalog?.({ signal }),
+      },
+    });
     this.swarms = new Map(this.store.load('swarms').map(team => [team.swarmId, team]));
     this.combineWorkspaces = new Map();
-    this.combine = new Combine({ dataDir: this.dataDir, worktreeOperations: this.worktreeOperations,
+    this.combine = new Combine({ dataDir: this.dataDir, settings: this.settings, worktreeOperations: this.worktreeOperations,
       runAgent: async options => {
         const token = randomBytes(24).toString('hex');
         this.combineWorkspaces.set(token, options.workspace);
         try {
-          return await this.adapter.runAgent({ ...options, mcpServers: [workerServer(this.dataDir, token)] });
+          if (options.provider === 'grok') return await this.adapters.grok.runAgent(options);
+          return await this.adapters.antigravity.runAgent({ ...options, mcpServers: [workerServer(this.dataDir, token)] });
         } finally { this.combineWorkspaces.delete(token); }
       } });
     this.dashboard = new Dashboard(this);
@@ -39,14 +53,18 @@ export class SwarmController extends SessionManager {
     await Promise.allSettled([...turns.map(run => run.done), this.combine.close()]);
   }
 
-  uiSnapshot({ swarmId, hostConversationId } = {}) {
+  uiSnapshot({ swarmId, hostConversationId, threadId } = {}) {
     const { sessions } = this.sessionStatus({ hostConversationId });
+    if (threadId) return { sessions: sessions.filter(s => s.threadId === threadId), swarms: [] };
     const { swarms } = this.swarmStatus({ hostConversationId });
     return { sessions: sessions.filter(s => !swarmId || s.swarmId === swarmId),
       swarms: swarms.filter(s => !swarmId || s.swarmId === swarmId) };
   }
 
   openBoard(args) { return this.dashboard.open(args); }
+  uiBoard(args) { return this.dashboard.invoke(args); }
+  uiSettings({ token, args }) { return this.dashboard.settings(token, args); }
+  uiPost(args) { return this.dashboard.invoke(args, true); }
 
   swarm(id, active = false) {
     const team = this.swarms.get(id);
@@ -125,7 +143,7 @@ export class SwarmController extends SessionManager {
   workerSpawn(args) {
     const swarmId = args.swarmId || this.swarmCreate({ ...args, title: args.name, goal: args.brief }).swarmId;
     if (args.forkFrom) return this.workerFork({ ...args, swarmId, sourceWorker: args.forkFrom, newName: args.name });
-    return this.sessionCreate({ ...args, swarmId, message: args.brief });
+    return this.sessionCreate({ workflow: 'swarm', ...args, swarmId, message: args.brief });
   }
 
   workerFork({ swarmId, sourceWorker, newName, brief, ...args }) {
@@ -250,7 +268,7 @@ export class SwarmController extends SessionManager {
     const brief = await reviewBrief({ ...args, workspace });
     const swarmId = args.swarmId || this.swarmCreate({ ...args, workspace, title: 'Code review', goal: args.target || 'uncommitted' }).swarmId;
     const name = 'review-' + randomUUID().slice(0, 8);
-    await this.workerSpawn({ swarmId, workspace, name, mode: 'readonly', role: 'reviewer', brief,
+    await this.workerSpawn({ swarmId, workspace, name, mode: 'readonly', role: 'reviewer', brief, provider: args.provider ?? this.settings.get('providers.review'),
       effort: args.effort, model: args.model, hostConversationId: args.hostConversationId });
     const { timedOut } = await this.workerWait({ swarmId, workers: [name], timeoutSeconds: args.timeoutSeconds ?? 45 });
     const result = await this.workerResult({ swarmId, name });

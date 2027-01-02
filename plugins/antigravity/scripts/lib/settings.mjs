@@ -7,23 +7,102 @@ export const SETTINGS_SCHEMA_VERSION = 1;
 const MAX_SETTINGS_BYTES = 256 * 1024;
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+export const PROVIDERS = ['codex', 'antigravity', 'grok'];
+const options = [
+  { value: 'codex', label: 'GPT · Codex' },
+  { value: 'antigravity', label: 'Gemini · Antigravity' },
+  { value: 'grok', label: 'Grok' },
+];
+
+export function combineProviders(value) {
+  if (!Array.isArray(value) || value.length < 2 || value.length > PROVIDERS.length ||
+      new Set(value).size !== value.length || value.some(p => !PROVIDERS.includes(p))) {
+    throw new Error('Choose two or three distinct Combine providers.');
+  }
+  return PROVIDERS.filter(provider => value.includes(provider));
+}
+
 export const SETTINGS_SECTIONS = Object.freeze([
+  Object.freeze({
+    id: 'providers',
+    title: 'Subagents',
+    description: 'Defaults apply to new assignments. Existing sessions keep their provider.',
+  }),
   Object.freeze({
     id: 'codex',
     title: 'Codex',
     description: 'Defaults for new Codex sessions, forks, workers, and reviews started by this plugin.',
   }),
+  Object.freeze({
+    id: 'antigravity',
+    title: 'Antigravity',
+    description: 'Defaults for new Antigravity sessions, forks, workers, and reviews started by this plugin.',
+  }),
+  Object.freeze({
+    id: 'grok',
+    title: 'Grok',
+    description: 'Defaults for new Grok sessions, workers, and reviews started by this plugin.',
+  }),
 ]);
 
 // Declarative schema registry. Add new sections and nested settings here so
 // validation, patch merging, revision locking, and the Settings panel UI stay in sync.
+export function providerFields(host) {
+  const fallback = host === 'codex' ? 'antigravity' : 'codex';
+  return [
+    { key: 'providers.combine', section: 'providers', title: 'Combine',
+      description: 'Choose two or three workers. Add a third before removing one.',
+      type: 'stringList', ui: { control: 'multi' }, options, default: ['codex', 'antigravity'] },
+    ...[
+      ['swarm', 'Swarm', 'Default for each new team member.'],
+      ['delegate', 'Delegate', 'Focused assignments from the coordinator.'],
+      ['bot', 'Bot', 'Independent sessions and background tasks.'],
+      ['review', 'Review', 'Read-only code reviews.'],
+    ].map(([task, title, description]) => ({
+      key: 'providers.' + task, section: 'providers', title, description, type: 'enum', options, default: fallback,
+    })),
+    ...SETTINGS_FIELDS,
+  ];
+}
+
+export function chooseProvider(settings, task, override) {
+  const provider = override ?? settings.get('providers.' + task);
+  if (!PROVIDERS.includes(provider)) throw new Error('Unknown worker provider.');
+  return provider;
+}
+
+// Effort belongs to a specific model. A per-call switch (including an agy
+// variant ID) should use that model's own default unless effort is explicit.
+export function providerOptions(settings, provider, { model, effort }, defaultModel) {
+  const savedModel = settings?.get(provider + '.model');
+  const inherit = model == null || model === (savedModel ?? defaultModel);
+  return {
+    model: model ?? savedModel ?? undefined,
+    effort: effort ?? (inherit ? settings?.get(provider + '.effort') : undefined) ?? undefined,
+  };
+}
+
+function modelFields(provider, name, effort, placeholder) {
+  const inherit = provider === 'codex' ? 'Default' : name + ' default';
+  const targets = provider === 'grok' ? 'sessions, workers, and reviews.' : 'sessions, forks, workers, and reviews.';
+  return ['model', 'effort'].map(key => Object.freeze({
+    key: provider + '.' + key, section: provider,
+    title: key === 'model' ? 'Model' : 'Thinking effort',
+    description: 'Default ' + name + ' ' + (key === 'model' ? key : effort) + ' for new plugin ' + targets,
+    type: 'string', nullable: true, default: null, appliesTo: 'newSessions',
+    constraints: Object.freeze({ minLength: 1, maxLength: key === 'model' ? 128 : 64, pattern: '^\\S+$' }),
+    ui: Object.freeze({ control: 'select', ...(key === 'model' && { placeholder }), labels: Object.freeze({ inherit }) }),
+  }));
+}
+
 export const SETTINGS_FIELDS = Object.freeze([
+  ...modelFields('codex', 'Codex', 'reasoning effort', 'e.g. gpt-6.3-astra'),
   Object.freeze({
     key: 'codex.fastMode',
     section: 'codex',
     title: 'Fast mode',
     description: 'Use Codex priority service tier for new plugin sessions, forks, and workers.',
-    hint: 'Fast mode can use more credits. Existing sessions keep their own speed switch.',
+    hint: 'Fast mode can use more credits. Existing sessions keep their own speed.',
     type: 'boolean',
     nullable: true,
     default: null,
@@ -33,6 +112,8 @@ export const SETTINGS_FIELDS = Object.freeze([
       labels: Object.freeze({ inherit: 'Codex default', off: 'Standard', on: 'Fast' }),
     }),
   }),
+  ...modelFields('antigravity', 'Antigravity', 'thinking level', 'e.g. gemini-4-neon'),
+  ...modelFields('grok', 'Grok', 'reasoning effort', 'e.g. grok-4.7'),
 ]);
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -94,6 +175,11 @@ function sameValue(a, b) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function invalidOption(info, value) {
+  return info?.strictOptions && Array.isArray(info.options) &&
+    !info.options.some(opt => (typeof opt === 'object' ? opt.value : opt) === value);
+}
+
 function validateType(field, value) {
   if (value === null) {
     if (field.nullable) return null;
@@ -123,6 +209,7 @@ function validateType(field, value) {
       if (c.max != null && value > c.max) throw new Error(`${field.key} must be at most ${c.max}.`);
       return value;
     case 'stringList':
+      if (field.key === 'providers.combine') return combineProviders(value);
       if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) {
         throw new Error(`${field.key} must be an array of strings.`);
       }
@@ -405,8 +492,7 @@ export class SettingsStore {
         throw Object.assign(new Error(message), { code: 'REVISION_CONFLICT', revision: current.revision });
       }
       const nextSettings = clone(current.doc.settings);
-      const runtime = this.runtimeProvider(current.values) ?? {};
-      const changed = mutator(nextSettings, runtime, current.values);
+      const changed = mutator(nextSettings, current.values);
       if (changed || current.migratedFromLegacy) {
         const payload = {
           schemaVersion: SETTINGS_SCHEMA_VERSION,
@@ -427,8 +513,10 @@ export class SettingsStore {
     const field = this.fieldByKey.get(key);
     if (!field) throw new Error(`Unknown setting: ${key}`);
     const validated = validateType(field, value);
-    return this.#commit((nextSettings, runtime, currentValues) => {
-      if (typeof field.validate === 'function') field.validate(validated, { runtime, values: currentValues });
+    return this.#commit((nextSettings, currentValues) => {
+      if (typeof field.validate === 'function') {
+        field.validate(validated, { runtime: this.runtimeProvider(currentValues) ?? {}, values: currentValues });
+      }
       if (sameValue(validated, field.default)) deleteAtPath(nextSettings, field.key);
       else setAtPath(nextSettings, field.key, validated);
       return true;
@@ -447,21 +535,27 @@ export class SettingsStore {
       throw new Error('Refresh settings before saving changes.');
     }
     const entries = flattenPatch(patch, this.fieldByKey, this.fields);
-    return this.#commit((nextSettings, runtime, currentValues) => {
+    return this.#commit((nextSettings, currentValues) => {
       const candidate = clone(currentValues);
       const validated = [];
       for (const [field, rawValue] of entries) {
         const value = validateType(field, rawValue);
-        const info = runtime[field.key];
-        // Allow resetting back to default even if a feature is currently unavailable.
-        if (!sameValue(value, field.default) && info?.supported === false) {
-          throw new Error(info.disabledReason || `${field.title} is not supported in the current configuration.`);
-        }
         setAtPath(candidate, field.key, value);
         validated.push([field, value]);
       }
+      // An effort or speed choice must be valid for the model being saved.
+      const nextRuntime = this.runtimeProvider(candidate) ?? {};
       for (const [field, value] of validated) {
-        if (typeof field.validate === 'function') field.validate(value, { runtime, values: candidate });
+        const info = nextRuntime[field.key];
+        if (!sameValue(value, field.default)) {
+          if (info?.supported === false) {
+            throw new Error(info.disabledReason || `${field.title} is not supported in the current configuration.`);
+          }
+          if (invalidOption(info, value)) {
+            throw new Error(`${field.title} "${value}" is not supported by the selected configuration.`);
+          }
+        }
+        if (typeof field.validate === 'function') field.validate(value, { runtime: nextRuntime, values: candidate });
       }
       let changed = false;
       for (const [field, value] of validated) {
@@ -474,6 +568,20 @@ export class SettingsStore {
         } else if (!sameValue(prev, value)) {
           setAtPath(nextSettings, field.key, value);
           changed = true;
+        }
+      }
+      const keys = new Set(validated.map(([field]) => field.key));
+      for (const provider of PROVIDERS) {
+        if (!keys.has(provider + '.model')) continue;
+        const dependent = provider === 'codex' ? ['codex.effort', 'codex.fastMode'] : [provider + '.effort'];
+        for (const key of dependent) {
+          if (keys.has(key)) continue;
+          const saved = getAtPath(nextSettings, key);
+          const info = nextRuntime[key];
+          if (saved !== undefined && (info?.supported === false || invalidOption(info, saved))) {
+            deleteAtPath(nextSettings, key);
+            changed = true;
+          }
         }
       }
       return changed;
@@ -490,6 +598,9 @@ export class SettingsStore {
     if (key) {
       const field = this.fieldByKey.get(key);
       if (!field) throw new Error(`Unknown setting: ${key}`);
+      if (PROVIDERS.some(p => key === p + '.model')) {
+        return this.update({ token, expectedRevision, patch: { [key]: field.default } });
+      }
       targets = [field];
     } else if (section) {
       if (!this.sectionById.has(section)) throw new Error(`Unknown settings section: ${section}`);

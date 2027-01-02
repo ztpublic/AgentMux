@@ -22,6 +22,8 @@ function setup(t) {
     finally { temp.remove(); }
   });
   const { workspace, env, dataDir } = temp;
+  env.AGENT_MUX_AGY_BIN = script('../../codex/test/mock-agy.mjs');
+  env.AGENT_MUX_GROK_BIN = script('../../../test/mock-grok.mjs');
   const threadId = randomUUID();
   const hostConversationId = randomUUID();
   const root = path.join(env.CODEX_HOME, 'sessions');
@@ -1879,6 +1881,41 @@ test('unsupported models do not expose Fast switches', async t => {
   assert.ok((await raw('ui_settings', {
     action: 'update', token: settings.token, expectedRevision: settings.revision, patch: { codex: { fastMode: true } },
   })).isError);
+});
+
+test('ui_settings persists every model and effort and applies Codex defaults before discovery on restart', async t => {
+  const { env, start, root, workspace, bridge, ids } = setup(t);
+  env.AGENT_MUX_BIN = script('../test/mock-codex.mjs');
+  env.MOCK_TRACE = path.join(root, 'trace');
+  env.MOCK_NO_FAST_62 = '1';
+  await bridge.tick();
+  const first = start();
+  const initial = await first.tool('ui_settings', { action: 'read', refresh: true });
+  const { token, revision: expectedRevision } = initial;
+  const patch = {
+    codex: { model: 'gpt-6.2-astra', effort: 'low' },
+    antigravity: { model: 'gemini-4-neon', effort: 'xhigh' },
+    grok: { model: 'grok-test', effort: 'xhigh' },
+  };
+  assert.equal(initial.effective['codex.fastMode'].supported, true);
+  assert.ok((await first.raw('ui_settings', { action: 'update', token, expectedRevision,
+    patch: { codex: { ...patch.codex, fastMode: true } } })).isError);
+  const saved = await first.tool('ui_settings', { action: 'update', token, expectedRevision, patch });
+  assert.equal(saved.effective['codex.fastMode'].supported, false);
+  assert.equal((await first.tool('ui_snapshot')).newSessionSpeed, undefined);
+  await first.close();
+  const restarted = start();
+  await restarted.tool('session_create', { hostConversationId: ids.hostConversationId, workspace, mode: 'readonly', message: 'done' });
+  const trace = fs.readFileSync(env.MOCK_TRACE, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+  const { params } = trace.find(row => row.method === 'thread/start');
+  assert.equal(params.model, patch.codex.model);
+  assert.equal(params.config.model_reasoning_effort, patch.codex.effort);
+  const current = await restarted.tool('ui_settings', { action: 'read' });
+  assert.deepEqual(current.values, saved.values);
+  for (const [provider, { model, effort }] of Object.entries(patch)) {
+    assert.equal(current.effective[provider + '.model'].value, model);
+    assert.equal(current.effective[provider + '.effort'].value, effort);
+  }
 });
 
 test('plugin settings persist codex.fastMode in settings.json, sync with defaultSpeed, and apply across restarts', async t => {

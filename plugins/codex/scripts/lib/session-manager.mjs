@@ -2,6 +2,9 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { chooseProvider, providerOptions } from './settings.mjs';
+import * as grok from './grok.mjs';
+import * as codex from './codex.mjs';
 import * as agy from './agy.mjs';
 import { StateStore, sanitizeName } from './state-store.mjs';
 import { createWorkerWorktree, cleanupWorktree, getWorktreeDiff, mergeWorktree } from './worktrees.mjs';
@@ -29,7 +32,9 @@ function access(s) {
 
 function prompt(s, message) {
   return [
-    'You are an Antigravity worker coordinated by Codex. Stay inside the assignment. Do not delegate, push, commit or request secrets.',
+    `You are a ${s.provider || 'antigravity'} worker coordinated by Codex. Stay inside the assignment. Do not delegate, push, commit or request secrets.`,
+    s.provider === 'codex' ? 'Use workspace_search and native file tools. Do not run terminal commands.' :
+    s.provider === 'grok' ? 'Use native file tools. No shell commands. Find team tools using search_tool with agent_mux_board.' :
     'Do not call run_command or use a terminal. Terminal permission requests abort your turn. Use agent_mux_board workspace_search to list files or find literal text, then read_file for context. Leave command-line tests to the coordinator.',
     access(s) === 'readonly' ? 'Read-only. Never edit files.' : 'Use native editing tools only for assigned files in your workspace.',
     'Report concrete evidence, changes, tests actually run and remaining blockers. If a tool is denied, report the gap.',
@@ -45,15 +50,18 @@ function prompt(s, message) {
 // A stable local ID is available before ACP allocates its own conversation.
 // Each turn gets a distinct abort controller and short-lived worker credential.
 export class SessionManager {
-  constructor({ dataDir, adapter = agy }) {
+  constructor({ dataDir, adapter = agy, adapters = {} }) {
     this.dataDir = dataDir;
     this.store = new StateStore(dataDir);
     this.adapter = adapter;
+    this.adapters = { antigravity: adapter, grok, codex, ...adapters };
     this.sessions = new Map();
     this.running = new Map();
     this.worktreeOperations = new Map();
     this.waiters = new Set();
     for (const s of this.store.load('sessions')) {
+      s.provider ??= 'antigravity';
+      s.nativeThreadId ??= s.agyThreadId;
       this.sessions.set(s.threadId, s);
       if (busy(s)) {
         s.status = 'interrupted';
@@ -101,13 +109,13 @@ export class SessionManager {
   }
 
   metadata(s) {
-    const { threadId, agyThreadId, turnId, title, workspace, projectWorkspace, mode, model, effort,
+    const { threadId, agyThreadId, nativeThreadId, provider, turnId, title, workspace, projectWorkspace, mode, model, effort,
       hostConversationId, name, role, swarmId, status, error, updatedAt, startedAt, endedAt, usage, attached, watchError } = s;
-    return { threadId, agyThreadId, turnId, title, workspace, projectWorkspace, mode, model, effort, hostConversationId,
+    return { threadId, agyThreadId, nativeThreadId, provider, turnId, title, workspace, projectWorkspace, mode, model, effort, hostConversationId,
       name, role, swarmId, status, error, updatedAt, startedAt, endedAt, usage, attached, watchError,
       access: access(s), warning: s.checkout?.dirtySourceWarning, queued: s.queue.length, questionId: s.question?.questionId,
       control: { canInterrupt: this.running.has(threadId), canSend: this.canSend(s) && !busy(s) && !s.question,
-        canSteer: this.running.has(threadId) && !!agyThreadId && !s.question, steering: 'interrupt-and-resume' } };
+        canSteer: this.running.has(threadId) && !!nativeThreadId && !s.question, steering: 'interrupt-and-resume' } };
   }
 
   canSend(s) {
@@ -145,7 +153,12 @@ export class SessionManager {
   }
 
   async sessionCreate(args, parent) {
-    const { message, title, name, model, effort, role, mode = 'worktree', swarmId } = args;
+    const provider = parent?.provider ?? chooseProvider(this.settings, args.workflow || 'bot', args.provider);
+    if (parent && args.provider && args.provider !== provider) throw new Error('Cannot change provider when forking.');
+    const { message, title, name, role, mode = 'worktree', swarmId } = args;
+    const { model, effort } = providerOptions(this.settings, provider, args);
+    const fast = provider === 'codex' && this.catalog?.supportsCodexFast?.(model) !== false
+      ? this.settings.get('codex.fastMode') : undefined;
     if (!message?.trim()) throw new Error('Empty worker assignment.');
     const team = swarmId && this.swarm(swarmId, true);
     const projectWorkspace = project(args.workspace || team?.workspace);
@@ -163,7 +176,8 @@ export class SessionManager {
     for (const key of ['owns', 'mustNotTouch', 'doneCriteria', 'verification']) {
       if (args[key]?.length) assignment[key] = args[key];
     }
-    const s = { threadId, hostConversationId, title: title || worker, name: worker, role, mode, model, effort,
+    const s = { threadId, provider, fast,
+      hostConversationId, title: title || worker, name: worker, role, mode, model, effort,
       projectWorkspace, workspace: mode === 'readonly' && parent ? parent.workspace : projectWorkspace, swarmId,
       status: 'starting', updatedAt: now(), history: [], queue: [], requests: [], assignment, forkFrom: parent?.agyThreadId };
     // Reserve the worker name before awaiting Git so concurrent spawns cannot collide.
@@ -190,6 +204,7 @@ export class SessionManager {
     if (s.mode === 'readonly' || s.attached || busy(s) || s.question || !this.canSend(s)) {
       throw new Error('Access changes require an idle writable plugin session.');
     }
+    if (s.provider === 'grok') throw new Error('Grok sandbox is fixed. Start a new session to change access.');
     s.editsPaused = args.access === 'readonly';
     this.save(s);
     return this.metadata(s);
@@ -197,6 +212,7 @@ export class SessionManager {
 
   sessionFork(args) {
     const parent = this.session(args);
+    if (parent.provider !== 'antigravity') throw new Error('Fork is available only for Antigravity sessions.');
     if (busy(parent) || !parent.agyThreadId || parent.question || !this.canSend(parent)) {
       throw new Error('Fork requires an idle, available Antigravity conversation with follow-up permission.');
     }
@@ -225,19 +241,24 @@ export class SessionManager {
   async execute(s, run, message) {
     const { signal } = run.abort;
     try {
-      const result = await this.adapter.runAgent({
+      const result = await this.adapters[s.provider].runAgent({
+        fast: s.provider === 'codex' && this.catalog?.supportsCodexFast?.(s.model) === false ? undefined : s.fast,
+        workerTool: (name, args) => this.workerTool({ token: run.token, name, args }),
+        hasReport: () => !!(s.handoff || s.question),
         workspace: s.workspace, mode: access(s) === 'readonly' ? 'readonly' : s.mode,
         model: s.model, effort: s.effort, message: prompt(s, message), signal,
-        threadId: s.agyThreadId, forkFrom: s.forkFrom,
+        threadId: s.nativeThreadId, forkFrom: s.forkFrom,
         mcpServers: [workerServer(this.dataDir, run.token)],
-        onThreadId: id => { s.agyThreadId = id; delete s.forkFrom; this.save(s); },
+        onThreadId: id => { s.nativeThreadId = id; if (s.provider === 'antigravity') s.agyThreadId = id; delete s.forkFrom; this.save(s); },
         onEvent: e => {
           if (e.type === 'usage') s.usage = e;
           else s.log = (s.log + (e.type === 'text' ? e.text : '\n' + [e.type, e.name, e.status].join(' ') + '\n')).slice(-32000);
         },
       });
       signal.throwIfAborted();
-      s.agyThreadId = result.threadId;
+      s.nativeThreadId = result.threadId;
+      if (s.provider === 'antigravity') s.agyThreadId = result.threadId;
+      s.effort = result.effort ?? s.effort;
       s.model = result.model || s.model;
       s.usage = result.usage ?? s.usage;
       s.result = result.text || s.handoff?.summary;
@@ -301,7 +322,7 @@ export class SessionManager {
     if (!this.canSend(s) || s.question) throw new Error('Session unavailable. Check access, pending questions and swarm status.');
     if (busy(s)) {
       if (!queue && !interrupt) throw new Error('Turn is active. Use session_queue for a later turn.');
-      if (interrupt && !s.agyThreadId) throw new Error('Wait for the Antigravity session ID.');
+      if (interrupt && !s.nativeThreadId) throw new Error('Wait for the native session ID.');
       if (s.queue.length >= 16) throw new Error('Follow-up queue is full.');
       s.queue.push(message);
       if (interrupt) this.interrupt(s);
@@ -403,7 +424,7 @@ export class SessionManager {
       this.save(existing);
       return this.metadata(existing);
     }
-    const s = { ...meta, agyThreadId: threadId, turnId: randomUUID(), projectWorkspace: dir, hostConversationId,
+    const s = { ...meta, provider: 'antigravity', nativeThreadId: threadId, agyThreadId: threadId, turnId: randomUUID(), projectWorkspace: dir, hostConversationId,
       attached: true, allowQueue, status: 'watching', mode: 'readonly', observedAt: meta.updatedAt,
       queue: [], requests: [], history: [] };
     this.sessions.set(threadId, s);

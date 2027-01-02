@@ -14,7 +14,7 @@ const socketPath = path.join(dataDir, 'daemon.sock');
 const pidPath = path.join(dataDir, 'daemon.pid');
 const store = new StateStore(dataDir, config);
 const methods = new Set([
-  'health', 'drainIfIdle', 'swarmCreate', 'swarmStatus', 'workerSpawn', 'workerWait', 'workerSteer',
+  'health', 'workerTool', 'drainIfIdle', 'swarmCreate', 'swarmStatus', 'workerSpawn', 'workerWait', 'workerSteer',
   'workerFork', 'workerResult', 'workerCancel', 'workerWorktree', 'boardPost', 'boardRead',
   'codeReview', 'uiSnapshot', 'uiOpenSession', 'uiSettings', 'uiWorkerDetail',
   'swarmAddSession', 'swarmRemoveSession', 'sessionWorktree',

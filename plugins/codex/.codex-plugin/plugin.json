@@ -1,7 +1,7 @@
 {
   "name": "mux",
-  "version": "0.1.0",
-  "description": "Coordinate Antigravity sessions, delegate to parallel workers, request independent reviews and use Combine to bring Codex and Antigravity solutions together.",
+  "version": "0.2.0",
+  "description": "Coordinate GPT, Gemini and Grok workers from Codex with per-task settings, parallel swarms, independent reviews and two- or three-way Combine.",
   "author": { "name": "ztpublic", "url": "https://github.com/ztpublic" },
   "homepage": "https://github.com/ztpublic/AgentMux/tree/main/plugins/codex",
   "repository": "https://github.com/ztpublic/AgentMux",
@@ -10,13 +10,13 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "AgentMux",
-    "shortDescription": "Delegate coding tasks to Antigravity from Codex",
+    "shortDescription": "Coordinate GPT, Gemini and Grok workers",
     "developerName": "ztpublic",
     "category": "Productivity",
     "logo": "./assets/logo.svg",
     "defaultPrompt": [
       "Use $mux:review to check my uncommitted changes.",
-      "Use $mux:delegate to investigate the failing tests with Antigravity.",
+      "Use $mux:combine to compare independent fixes for the failing tests.",
       "Use $mux:swarm to split this task across independent workers."
     ]
   }

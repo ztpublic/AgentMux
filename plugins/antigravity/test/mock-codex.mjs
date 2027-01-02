@@ -48,6 +48,19 @@ async function perform(threadId, turnId, text, requestId) {
     return result;
   }
   try {
+    if (process.env.MOCK_CODEX_HOST === '1') {
+      // The Codex plugin supplies its own board schema and resumes on a new connection.
+      const read = dynamic('board_read', { sinceSeq: 0 }, requestId);
+      send({ id: requestId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
+      assert.ok(Array.isArray((await read).messages));
+      const thread = threads.get(threadId);
+      const noFast = process.env.MOCK_NO_FAST_62 && thread.model === 'gpt-6.2-astra';
+      assert.equal(thread.serviceTier, noFast ? undefined : 'priority');
+      const summary = 'finished ' + text;
+      assert.ok((await dynamic('worker_report', { summary })).recorded);
+      notify('item/completed', { item: { type: 'agentMessage', text: summary } });
+      return finish('completed');
+    }
     // Exercise distinct client/server request ID spaces before turn/start resolves.
     const read = dynamic('board_read', { since_seq: 0 }, requestId);
     if (requestId) send({ id: requestId, result: { turn: { id: turnId, status: 'inProgress', items: [] } } });
@@ -108,6 +121,12 @@ function handle({ id, method, params: p, error, result }) {
   const reply = result => send({ id, result });
   if (method === 'initialize') {
     assert.equal(p.capabilities.experimentalApi, true);
+    if (process.env.MOCK_HOLD_INITIALIZE) {
+      process.on('SIGTERM', () => {});
+      setTimeout(() => process.exit(1), 6000);
+      trace({ holding: true });
+      return;
+    }
     return reply({ userAgent: process.env.MOCK_APP_VERSION || 'mock-codex', codexHome: process.env.CODEX_HOME });
   }
   if (method === 'initialized') {
@@ -115,10 +134,17 @@ function handle({ id, method, params: p, error, result }) {
     return;
   }
   assert.ok(initialized);
-  if (method === 'config/read') return reply({ config: { service_tier: 'priority' } });
-  if (method === 'model/list') return reply({ data: [
-    { model: 'gpt-6.3-astra', serviceTiers: process.env.MOCK_NO_FAST ? [] : [{ id: 'priority', name: 'Fast' }] },
-  ] });
+  if (method === 'config/read') return reply({ config: {
+    model: 'gpt-6.3-astra', model_reasoning_effort: 'xhigh', service_tier: 'priority',
+  } });
+  if (method === 'model/list') return reply({ data: ['6.3', '6.2'].map(version => ({
+    model: 'gpt-' + version + '-astra', displayName: 'GPT-' + version + '-Astra', isDefault: version === '6.3',
+    defaultReasoningEffort: 'xhigh',
+    supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', ...(version === '6.3' ? ['ultra'] : [])]
+      .map(reasoningEffort => ({ reasoningEffort })),
+    serviceTiers: process.env.MOCK_NO_FAST || (version === '6.2' && process.env.MOCK_NO_FAST_62)
+      ? [] : [{ id: 'priority', name: 'Fast' }],
+  })) });
   if (method === 'experimentalFeature/list') {
     return reply(p.cursor ? { data: [{ name: 'respect_system_proxy', enabled: true }] }
       : { data: [], nextCursor: 'page-2' });
@@ -162,12 +188,12 @@ function handle({ id, method, params: p, error, result }) {
       assert.equal(p.ephemeral, false);
     }
     if (method === 'thread/fork') assert.ok(threads.has(p.threadId));
-    assert.equal(p.model, 'gpt-6.3-astra');
+    assert.ok(['gpt-6.3-astra', 'gpt-6.2-astra'].includes(p.model));
     assert.ok(['read-only', 'workspace-write', 'danger-full-access'].includes(p.sandbox));
     assert.equal(p.approvalPolicy, 'never');
     assert.ok(p.config.model_reasoning_effort);
     const threadId = method === 'thread/resume' ? p.threadId : 'thread-' + process.pid + '-' + nextThread++;
-    threads.set(threadId, { ...p, member: !!p.developerInstructions?.startsWith('You are worker @') });
+    threads.set(threadId, { ...p, member: process.env.MOCK_CODEX_HOST === '1' || !!p.developerInstructions?.startsWith('You are worker @') });
     return reply({ thread: { id: threadId, projectId: p.projectId }, model: p.model,
       serviceTier: p.serviceTier === null ? 'default' : 'priority', reasoningEffort: p.config.model_reasoning_effort });
   }

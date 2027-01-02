@@ -47,7 +47,7 @@ export async function inCodex(test, { live = false } = {}) {
     child.once('close', () => {
       for (const callback of pending.values()) callback({ error: { message: 'Codex app-server exited' } });
     });
-    await rpc('initialize', { clientInfo: { name: 'agent_mux_validation', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+    await rpc('initialize', { clientInfo: { name: 'agent_mux_validation', version: '0.2.0' }, capabilities: { experimentalApi: true } });
     send({ method: 'initialized', params: {} });
     const skills = (await rpc('skills/list', { cwds: [home] })).data[0].skills.filter(s => s.name.startsWith('mux:'));
     const { data } = await rpc('mcpServerStatus/list', {});
@@ -63,7 +63,8 @@ export async function inCodex(test, { live = false } = {}) {
       assert.ok(!result.isError, result.content[0]?.text);
       return result.structuredContent;
     };
-    return await test({ home, installed, skills, server, call, hostConversationId: thread.id });
+    const readResource = uri => rpc('mcpServer/resource/read', { threadId: thread.id, server: server.name, uri });
+    return await test({ home, installed, skills, server, call, readResource, hostConversationId: thread.id });
   } finally {
     if (child?.exitCode === null) {
       const exited = once(child, 'close');

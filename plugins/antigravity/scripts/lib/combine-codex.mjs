@@ -1,5 +1,6 @@
+import * as grok from './grok.mjs';
 import { Combine } from './combine.mjs';
-import { sandboxToTurnPolicy, validateModelAndEffort } from './config.mjs';
+import { sandboxToTurnPolicy } from './config.mjs';
 import { serviceTier } from './session-speed.mjs';
 
 const string = { type: 'string' };
@@ -13,9 +14,10 @@ const outputSchema = { type: 'object', properties, required: Object.keys(propert
 export class CombineManager extends Combine {
   constructor(controller) {
     super({
-      host: 'antigravity', dataDir: controller.store.dataDir, worktreeOperations: controller.worktreeOperations,
-      prepare: ({ model, effort }) => validateModelAndEffort(model, effort, controller.config),
-      runAgent: options => this.#run(options),
+      host: 'antigravity', settings: controller.settings, dataDir: controller.store.dataDir, worktreeOperations: controller.worktreeOperations,
+      prepare: (options, provider) => provider === 'codex'
+        ? controller.resolveCodexModelAndEffort(options.model, options.effort) : options,
+      runAgent: options => options.provider === 'grok' ? grok.runAgent(options) : this.#run(options),
     });
     this.c = controller;
     this.threads = new Map();

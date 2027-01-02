@@ -73,7 +73,8 @@ export class SessionUsage {
   }
 
   decorate(snapshot, now = Date.now()) {
-    const rows = [...(snapshot.desktop?.sessions ?? []), ...(snapshot.managedSessions ?? [])];
+    const rows = [...(snapshot.desktop?.sessions ?? []), ...(snapshot.managedSessions ?? [])]
+      .filter(row => !row.provider || row.provider === 'codex');
     const missing = new Set();
     for (const row of rows) {
       delete row.usage;

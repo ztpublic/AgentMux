@@ -20,7 +20,8 @@ import { DaemonClient } from '../scripts/lib/daemon-client.mjs';
 import { callTool } from '../scripts/lib/mcp-tools.mjs';
 import { dispatchPolicy, memoryPolicy } from '../scripts/lib/dispatch-policy.mjs';
 import { memoryRevision, readMemory, writeMemory } from '../scripts/lib/project-memory.mjs';
-import { SettingsStore, SETTINGS_SCHEMA_VERSION } from '../scripts/lib/settings.mjs';
+import { SettingsStore, SETTINGS_SCHEMA_VERSION, providerFields } from '../scripts/lib/settings.mjs';
+import { parseAgyCatalog, parseCodexCatalog, parseGrokCatalog, ProviderCatalog } from '../scripts/lib/provider-catalog.mjs';
 import { sendNotice } from '../scripts/lib/session-bridge.mjs';
 import {
   checkClosed, checkDashboard, checkDiscovery, conversation, fixture, model, script, startMcp, stopDaemon, waitForWorker,
@@ -34,6 +35,8 @@ process.env.GIT_CONFIG_GLOBAL = os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = '1';
 const mockPath = fileURLToPath(new URL('./mock-codex.mjs', import.meta.url));
 process.env.AGENT_MUX_BIN = mockPath;
+process.env.AGENT_MUX_AGY_BIN = script('../../codex/test/mock-agy.mjs');
+process.env.AGENT_MUX_GROK_BIN = script('../../../test/mock-grok.mjs');
 const lower = ['none', 'minimal', 'low', 'medium', 'high'];
 const upper = ['xhigh', 'max', 'ultra'];
 const read = file => fs.readFileSync(file, 'utf8');
@@ -949,7 +952,7 @@ async function projectList(rows) {
   }
   runInNewContext(code, {
     document, window, ResizeObserver: class { observe() {} }, clearTimeout: fn => timers.delete(fn),
-    require: () => ({ App, accessLabel: () => '', sessionPanel: () => chat, settingsPanel: () => ({ open() {}, refresh() {} }) }),
+    require: () => ({ App, accessLabel: () => '', providerLabel: id => id, sessionPanel: () => chat, settingsPanel: () => ({ open() {}, refresh() {} }) }),
   });
   await tick();
   async function advance(delay = 1500) {
@@ -1165,6 +1168,224 @@ test('MCP framing counts UTF-8 bytes and respects each request format and notifi
   assert.ok(!fs.existsSync(path.join(dataDir, 'daemon.pid')));
 });
 
+function sampleProbes() {
+  return {
+    codex: () => ({
+      config: { model, model_reasoning_effort: 'xhigh', service_tier: 'default', models: { new_thread: { service_tier: 'priority' } } },
+      data: [
+        { model, displayName: 'GPT-6.3-Astra', description: 'General purpose', isDefault: true,
+          supportedReasoningEfforts: ['low', { reasoningEffort: 'xhigh', description: 'Deeper reasoning' }, 'ultra'],
+          defaultReasoningEffort: 'low', serviceTiers: [{ id: 'priority' }] },
+        { model: 'slower', supportedReasoningEfforts: ['low'], serviceTiers: [] },
+        { model: 'internal', hidden: true, additionalSpeedTiers: ['fast'], defaultServiceTier: 'fast' },
+      ],
+    }),
+    antigravity: () => ({
+      configOptions: [
+        { id: 'model', currentValue: 'gemini-4-neon', options: [{ value: 'gemini-4-neon', name: 'Gemini Neon' }] },
+        { id: 'thought_level', currentValue: 'xhigh', options: [{ value: 'low' }, { value: 'xhigh' }] },
+      ],
+      models: { currentModelId: 'gemini-4-neon-xhigh',
+        availableModels: ['gemini-4-neon-low', 'gemini-4-neon-xhigh', 'gemini-4-carbon-medium', 'gemini-4-carbon-high',
+          'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator'].map(modelId => ({ modelId, name: modelId })) },
+    }),
+    grok: () => ({
+      configOptions: [{ id: 'model', currentValue: 'grok-4.7' }, { id: 'reasoning_effort', currentValue: 'high' }],
+      models: { currentModelId: 'grok-4.7', availableModels: [
+        { modelId: 'default', name: 'Auto', _meta: { supportsReasoningEffort: false } },
+        { modelId: 'composer-2.5', _meta: {} },
+        { modelId: 'grok-4.7', name: 'Grok 4.7', _meta: {
+          supportsReasoningEffort: true, reasoningEfforts: ['low', 'high', 'persistent'], reasoningEffort: 'high' } },
+      ] },
+    }),
+  };
+}
+
+test('parseCodexCatalog keeps hidden lookups and reads thread speed, defaults, and labeled effort options', () => {
+  const { config, data } = sampleProbes().codex();
+  const parsed = parseCodexCatalog({ config }, { data });
+  assert.equal(parsed.inheritedModel, model);
+  assert.equal(parsed.inheritedEffort, 'xhigh');
+  assert.equal(parsed.serviceTier, 'priority');
+  assert.deepEqual(parsed.options.map(o => o.value), [model, 'slower']);
+  assert.equal(parsed.options[0].description, 'General purpose');
+  assert.deepEqual(parsed.modelsById.get(model).efforts[1], { value: 'xhigh', label: 'Extra High', description: 'Deeper reasoning' });
+  assert.equal(parsed.modelsById.get('internal').supportsFast, true);
+  assert.equal(parseCodexCatalog({}, data).inheritedEffort, 'low');
+  assert.equal(parseCodexCatalog({ model: 'internal' }, data).options.at(-1).value, 'internal');
+});
+
+test('parseAgyCatalog groups only exact families and derives defaults from available variants', () => {
+  const parsed = parseAgyCatalog(sampleProbes().antigravity());
+  assert.equal(parsed.inheritedModel, 'gemini-4-neon');
+  assert.equal(parsed.inheritedEffort, 'xhigh');
+  assert.equal(parsed.options[0].label, 'Gemini Neon');
+  assert.equal(parsed.options.length, 4);
+  const carbon = parsed.modelsById.get('gemini-4-carbon');
+  assert.deepEqual(carbon.efforts.map(o => o.value), ['medium', 'high']);
+  assert.equal(carbon.defaultEffort, 'high');
+  for (const id of ['gemini-pro-orchestrator', 'gemini-pro-orchestrator-neon']) {
+    assert.equal(parsed.modelsById.get(id).supportsEffort, false);
+    assert.deepEqual(parsed.modelsById.get(id).efforts, []);
+  }
+});
+
+test('parseGrokCatalog respects explicit capability metadata and config-only ACP responses', () => {
+  const parsed = parseGrokCatalog(sampleProbes().grok());
+  assert.equal(parsed.inheritedModel, 'grok-4.7');
+  assert.equal(parsed.inheritedEffort, 'high');
+  for (const id of ['default', 'composer-2.5']) {
+    assert.equal(parsed.modelsById.get(id).supportsEffort, false);
+    assert.deepEqual(parsed.modelsById.get(id).efforts, []);
+  }
+  const grok = parsed.modelsById.get('grok-4.7');
+  assert.equal(grok.defaultEffort, 'high');
+  assert.deepEqual(grok.efforts.map(o => o.label), ['Low', 'High', 'Persistent']);
+  const fallback = parseGrokCatalog({ configOptions: [
+    { id: 'model', currentValue: 'mock', options: [{ value: 'mock' }] },
+    { id: 'reasoning_effort', currentValue: 'low', options: [{ value: 'low' }] },
+  ] });
+  assert.equal(fallback.inheritedEffort, 'low');
+  assert.equal(fallback.modelsById.get('mock').supportsEffort, true);
+});
+
+test('ProviderCatalog uses compatible Codex defaults and reports only actionable effort for Grok models', async () => {
+  const probes = sampleProbes();
+  const codex = probes.codex();
+  codex.data.push({ model: 'gpt-6-luna', supportedReasoningEfforts: ['low', 'medium'], defaultReasoningEffort: 'medium' });
+  codex.config.model_reasoning_effort = 'ultra';
+  const lunarConfig = { ...codex.config, model: 'gpt-6-luna' };
+  assert.equal(parseCodexCatalog(lunarConfig, codex.data).inheritedEffort, 'medium');
+  const grok = probes.grok();
+  delete grok.models.availableModels[2]._meta.supportsReasoningEffort;
+  grok.models.availableModels.push(
+    { modelId: 'grok-low', name: 'Grok Low', _meta: { supportsReasoningEffort: true, reasoningEfforts: [null, { value: 'low' }] } },
+    { modelId: 'grok-bad', name: 'Grok Bad', _meta: { supportsReasoningEffort: true, reasoningEfforts: 'high' } },
+  );
+  const parsedGrok = parseGrokCatalog(grok);
+  const parsed = parsedGrok.modelsById.get('grok-4.7');
+  assert.equal(parsed.supportsEffort, true);
+  assert.deepEqual(parsed.efforts.map(o => o.value), ['low', 'high', 'persistent']);
+  assert.equal(parsedGrok.modelsById.get('grok-low').defaultEffort, 'low');
+  assert.deepEqual(parsedGrok.modelsById.get('grok-bad').efforts, []);
+  const env = {};
+  const catalog = new ProviderCatalog({ host: 'codex', env: () => env,
+    probes: { ...probes, codex: () => codex, grok: () => grok } });
+  await catalog.refreshAll();
+  assert.equal(catalog.runtime({ grok: { model: 'grok-low' } })['grok.effort'].value, 'low');
+  assert.equal(catalog.runtime({})['codex.effort'].value, 'ultra');
+  const luna = catalog.runtime({ codex: { model: 'gpt-6-luna' } })['codex.effort'];
+  assert.equal(luna.value, 'medium');
+  assert.equal(luna.inheritLabel, 'Codex default (Medium)');
+  env.AGENT_MUX_GROK_EFFORT = 'ultra';
+  const auto = catalog.runtime({ grok: { model: 'default' } })['grok.effort'];
+  assert.equal(auto.value, undefined);
+  assert.equal(auto.valueLabel, undefined);
+  assert.equal(auto.source, 'unavailable');
+  assert.match(auto.warning, /environment override.*ultra.*Auto/);
+  const incompatible = catalog.runtime({})['grok.effort'];
+  assert.equal(incompatible.value, 'ultra');
+  assert.match(incompatible.warning, /environment override.*ultra.*Grok 4.7/);
+  assert.equal(catalog.runtime({ grok: { effort: 'high' } })['grok.effort'].warning, undefined);
+});
+
+test('ProviderCatalog coalesces probes, applies TTLs, sanitizes errors, and keeps offline settings editable', async t => {
+  let now = 1;
+  t.mock.method(Date, 'now', () => now);
+  const counts = { codex: 0, antigravity: 0, grok: 0 };
+  const probes = {
+    codex(signal) { counts.codex++; assert.ok(signal instanceof AbortSignal); return sampleProbes().codex(); },
+    antigravity() { counts.antigravity++; throw new Error('spawn /private/token ENOENT'); },
+    grok() { counts.grok++; throw new Error('cached_token /private/token'); },
+  };
+  const catalog = new ProviderCatalog({ host: 'codex', probes, env: () => ({}) });
+  assert.equal(catalog.runtime({})['codex.fastMode'].supported, undefined);
+  await Promise.all([catalog.refreshAll(), catalog.refreshAll({ force: true }), catalog.refresh('grok')]);
+  await catalog.refreshAll();
+  assert.deepEqual(counts, { codex: 1, antigravity: 1, grok: 1 });
+  const info = catalog.runtime({});
+  assert.equal(info['codex.fastMode'].supported, true);
+  assert.equal(info['codex.fastMode'].inherited, true);
+  assert.equal(info['codex.model'].inheritLabel, 'Codex default (GPT-6.3-Astra)');
+  assert.match(info['antigravity.model'].providerError, /not found/);
+  assert.equal(info['antigravity.model'].options, undefined);
+  assert.match(info['grok.effort'].providerError, /Authentication/);
+  assert.equal(info['grok.effort'].strictOptions, false);
+  assert.equal(info['grok.effort'].supported, undefined);
+  assert.ok(info['grok.effort'].options.length);
+  assert.doesNotMatch(JSON.stringify(info), /private|token/);
+  now += 30_000;
+  await catalog.refreshAll();
+  assert.deepEqual(counts, { codex: 1, antigravity: 2, grok: 2 });
+  now += 270_000;
+  await catalog.refreshAll();
+  assert.deepEqual(counts, { codex: 2, antigravity: 3, grok: 3 });
+  probes.codex = () => { throw new Error('timeout /private/token'); };
+  await catalog.refresh('codex', { force: true });
+  const offline = catalog.runtime({ codex: { fastMode: true } });
+  assert.match(offline['codex.model'].providerError, /timed out/);
+  assert.equal(offline['codex.fastMode'].supported, undefined);
+  assert.equal(offline['codex.fastMode'].value, true);
+});
+
+test('ProviderCatalog resolves plugin, CLI, environment and saved values independently on each host', async () => {
+  const env = {};
+  const setup = host => new ProviderCatalog({ host, env: () => env, probes: sampleProbes() });
+  const a = setup('antigravity'), c = setup('codex');
+  await Promise.all([a.refreshAll(), c.refreshAll()]);
+  assert.equal(a.runtime({})['codex.model'].inheritLabel, 'Plugin default (GPT-6.3-Astra)');
+  assert.equal(c.runtime({})['antigravity.model'].inheritLabel, 'Antigravity default (Gemini Neon)');
+  assert.equal(a.runtime({})['grok.model'].inheritLabel, 'Grok default (Grok 4.7)');
+  Object.assign(env, { AGENT_MUX_MODEL: 'generic', AGENT_MUX_DEFAULT_EFFORT: 'low',
+    AGENT_MUX_CODEX_MODEL: 'slower', AGENT_MUX_CODEX_EFFORT: 'high', AGENT_MUX_GROK_MODEL: 'default' });
+  assert.equal(a.effectiveModel('codex', {}), 'generic');
+  assert.equal(a.runtime({})['codex.effort'].inheritLabel, 'Env default (Low)');
+  assert.equal(a.effectiveModel('antigravity', {}), 'gemini-4-neon');
+  assert.equal(c.effectiveModel('antigravity', {}), 'generic');
+  assert.equal(c.effectiveModel('codex', {}), 'slower');
+  assert.equal(c.runtime({})['codex.fastMode'].supported, false);
+  assert.equal(c.runtime({})['codex.effort'].value, 'high');
+  assert.equal(c.runtime({})['grok.effort'].supported, false);
+  env.AGENT_MUX_AGY_MODEL = 'gemini-4-carbon';
+  env.AGENT_MUX_AGY_EFFORT = 'medium';
+  for (const catalog of [a, c]) {
+    assert.equal(catalog.effectiveModel('antigravity', {}), 'gemini-4-carbon');
+    assert.equal(catalog.runtime({})['antigravity.effort'].value, 'medium');
+    const info = catalog.runtime({ antigravity: { model: 'gemini-4-neon-xhigh', effort: 'max' } });
+    assert.equal(info['antigravity.model'].source, 'plugin');
+    assert.equal(info['antigravity.effort'].supported, true);
+    assert.match(info['antigravity.effort'].warning, /max.*not supported/);
+  }
+});
+
+test('SettingsStore validates live options for the proposed model, clears only incompatible effort and accepts resets', async t => {
+  const catalog = new ProviderCatalog({ host: 'codex', probes: sampleProbes(), env: () => ({}) });
+  const store = new SettingsStore(new StateStore(temporary(t).dataDir), { runtime: values => catalog.runtime(values) });
+  const save = patch => store.update({ token: store.token, expectedRevision: store.snapshot().revision, patch });
+  save({ codex: { fastMode: true }, grok: { effort: 'custom' } });
+  await catalog.refreshAll();
+  assert.match(store.snapshot().effective['grok.effort'].warning, /custom/);
+  assert.throws(() => save({ codex: { model: 'bad id' } }), /invalid format/);
+  assert.throws(() => save({ codex: { model: 'unlisted' } }), /not supported/);
+  assert.throws(() => save({ codex: { fastMode: true, model: 'slower' } }), /Fast mode/);
+  assert.throws(() => save({ codex: { effort: 'ultra', model: 'slower' } }), /Thinking effort "ultra"/);
+  assert.equal(store.get('codex.model'), null);
+  save({ codex: { model: 'slower', effort: 'low' }, grok: { model: 'default' } });
+  assert.equal(store.get('grok.effort'), null);
+  assert.throws(() => save({ grok: { effort: 'high' } }), /not configurable/);
+  save({ codex: { model } });
+  assert.equal(store.get('codex.effort'), 'low');
+  save({ antigravity: { model: 'gemini-4-neon-xhigh', effort: 'xhigh' } });
+  const next = save({ antigravity: { model: 'gemini-4-carbon' } });
+  assert.equal(next.values.antigravity.effort, null);
+  assert.deepEqual(json(store.filePath).settings.antigravity, { model: 'gemini-4-carbon' });
+  save({ antigravity: { effort: 'medium' } });
+  store.reset({ token: store.token, expectedRevision: store.snapshot().revision, key: 'antigravity.model' });
+  assert.equal(store.get('antigravity.effort'), null);
+  save({ grok: { effort: 'high', model: 'grok-4.7' } });
+  assert.equal(store.get('grok.effort'), 'high');
+});
+
 test('SettingsStore persists versioned nested settings, validates complex field types, migrates legacy speed, and fails closed on corrupt files', t => {
   const { dataDir } = temporary(t);
   const store = new StateStore(dataDir);
@@ -1260,7 +1481,7 @@ test('SettingsStore persists versioned nested settings, validates complex field 
   assert.match(linked.readError, /symlinks/);
 });
 
-test('settingsPanel renders schema controls, saves Fast mode, handles conflicts and disables unsupported options', async () => {
+function settingsDom() {
   const { code } = transformSync(read(new URL('../ui-src/settings-panel.ts', import.meta.url)), { loader: 'ts', format: 'cjs' });
   const nodes = new Map();
   const makeEl = () => ({
@@ -1281,7 +1502,131 @@ test('settingsPanel renders schema controls, saves Fast mode, handles conflicts 
   const document = { getElementById: get, activeElement: null };
   const module = {};
   runInNewContext(code, { module, document });
+  return { get, settingsPanel: module.exports.settingsPanel };
+}
 
+test('settingsPanel displays all subagents, Configure jumps, dynamic selects, model resets, offline edits and Refresh', async t => {
+  const { get, settingsPanel } = settingsDom();
+  const probes = sampleProbes();
+  probes.codex = () => { throw new Error('ENOENT'); };
+  const catalog = new ProviderCatalog({ host: 'codex', env: () => ({}), probes });
+  const settings = new SettingsStore(new StateStore(temporary(t).dataDir), {
+    fields: providerFields('codex'), runtime: values => catalog.runtime(values),
+  });
+  settings.setSystem('antigravity.effort', 'xhigh');
+  settings.setSystem('grok.model', 'default');
+  settings.setSystem('codex.effort', 'custom');
+  const calls = [];
+  const panel = settingsPanel(async args => {
+    calls.push(structuredClone(args));
+    if (args.action === 'read') await catalog.refreshAll({ force: args.refresh });
+    return settings.ui(args);
+  }, () => {});
+  const content = get('settings-content');
+  const refresh = get('settings-refresh');
+  const click = (selector, dataset) => content.emit('click', {
+    target: { closest: sel => sel === selector ? { dataset } : null },
+  });
+  const jump = settingsSection => click('[data-settings-section]', { settingsSection });
+  panel.open();
+  await tick();
+  assert.match(content.innerHTML, /Subagent models &amp; thinking effort/);
+  assert.ok(content.innerHTML.indexOf('provider-summary') < content.innerHTML.indexOf('providers.combine'));
+  for (const name of ['GPT · Codex', 'Gemini · Antigravity', 'Grok']) assert.ok(content.innerHTML.includes(name));
+  assert.equal(content.innerHTML.match(/>Configure<\/button>/g).length, 3);
+  assert.match(content.innerHTML, /Not configurable/);
+  assert.match(content.innerHTML, /Extra High/);
+
+  jump('antigravity');
+  assert.match(content.innerHTML, /<select class="setting-select".*data-setting-key="antigravity.model"/);
+  assert.match(content.innerHTML, /Antigravity default \(Gemini Neon\)/);
+  assert.match(content.innerHTML, /value="xhigh" selected>Extra High/);
+  content.emit('change', { target: { closest: () => ({ dataset: { settingKey: 'antigravity.model' }, value: 'gemini-4-carbon' }) } });
+  await tick();
+  assert.equal(settings.get('antigravity.effort'), null);
+  assert.doesNotMatch(content.innerHTML, /value="xhigh"/);
+  assert.match(get('settings-notice').textContent, /Thinking effort reset to default/);
+
+  jump('grok');
+  assert.match(content.innerHTML, /Thinking effort is not configurable for Auto/);
+  jump('codex');
+  assert.match(content.innerHTML, /CLI not found/);
+  assert.match(content.innerHTML, /data-setting-draft="codex.model"/);
+  assert.match(content.innerHTML, /data-setting-save="codex.model"/);
+  assert.match(content.innerHTML, /custom \(saved\)/);
+  const draft = { dataset: { settingDraft: 'codex.model' }, value: 'my-custom-model' };
+  content.querySelectorAll = () => [draft];
+  for (const value of ['my-custom-model', '']) {
+    draft.value = value;
+    click('[data-setting-save]', { settingSave: 'codex.model' });
+    await tick();
+    assert.equal(settings.get('codex.model'), value || null);
+  }
+
+  probes.codex = sampleProbes().codex;
+  refresh.onclick();
+  assert.equal(refresh.disabled, true);
+  await tick();
+  assert.equal(refresh.disabled, false);
+  assert.deepEqual(calls.at(-1), { action: 'read', refresh: true });
+  assert.match(content.innerHTML, /Codex · GPT-6.3-Astra/);
+  assert.match(content.innerHTML, /Check override/);
+  assert.match(content.innerHTML, /custom \(unsupported\)/);
+  assert.match(content.innerHTML, /Inheriting Fast from your Codex configuration/);
+});
+
+test('settingsPanel labels offline defaults and overrides and explains Fast mode resets on model changes', async t => {
+  const { get, settingsPanel } = settingsDom();
+  const env = { AGENT_MUX_CODEX_MODEL: model, AGENT_MUX_CODEX_EFFORT: 'xhigh' };
+  const probes = sampleProbes();
+  delete probes.codex;
+  delete probes.grok;
+  const catalog = new ProviderCatalog({ host: 'codex', probes, env: () => env });
+  const settings = new SettingsStore(new StateStore(temporary(t).dataDir), {
+    fields: providerFields('codex'), runtime: values => catalog.runtime(values),
+  });
+  settings.setSystem('antigravity.model', 'gemini-4-neon');
+  const panel = settingsPanel(async args => {
+    if (args.action === 'read') await catalog.refreshAll({ force: args.refresh });
+    return settings.ui(args);
+  }, () => {});
+  const content = get('settings-content');
+  const jump = settingsSection => get('settings-sections').emit('click', {
+    target: { closest: () => ({ dataset: { settingsSection } }) },
+  });
+  panel.open();
+  await tick();
+  assert.match(content.innerHTML, /class="tag info"[^>]*>Saved override/);
+  assert.match(content.innerHTML, /class="tag warning"[^>]*>Unavailable/);
+  jump('codex');
+  assert.match(content.innerHTML, /Env · gpt-6.3-astra/);
+  assert.match(content.innerHTML, /Env · Extra High/);
+  assert.match(content.innerHTML, /Unable to read models from the CLI/);
+  assert.doesNotMatch(content.innerHTML, />Unavailable</);
+  jump('providers');
+  settings.setSystem('codex.fastMode', true);
+  settings.setSystem('codex.effort', 'ultra');
+  settings.setSystem('antigravity.effort', 'invalid');
+  probes.codex = sampleProbes().codex;
+  get('settings-refresh').onclick();
+  await tick();
+  assert.match(content.innerHTML, /class="tag warning"[^>]*>Check override/);
+  jump('codex');
+  content.emit('change', { target: { closest: () => ({ dataset: { settingKey: 'codex.model' }, value: 'slower' }) } });
+  await tick();
+  assert.equal(settings.get('codex.fastMode'), null);
+  assert.equal(settings.get('codex.effort'), null);
+  assert.match(get('settings-notice').textContent, /Thinking effort and Fast mode reset to default/);
+  // Resetting the model also removes an incompatible explicit Standard choice.
+  env.AGENT_MUX_CODEX_MODEL = 'slower';
+  const saved = settings.update({ token: settings.token, expectedRevision: settings.snapshot().revision,
+    patch: { codex: { model, fastMode: false } } });
+  const reset = settings.reset({ token: settings.token, expectedRevision: saved.revision, key: 'codex.model' });
+  assert.equal(reset.values.codex.fastMode, null);
+});
+
+test('settingsPanel renders schema controls, saves Fast mode, handles conflicts and disables unsupported options', async () => {
+  const { get, settingsPanel } = settingsDom();
   const calls = [];
   let changed = 0;
   let state = {
@@ -1296,7 +1641,7 @@ test('settingsPanel renders schema controls, saves Fast mode, handles conflicts 
     effective: { 'codex.fastMode': { stored: null, customized: false, value: true, source: 'codex', inherited: true, supported: true, model: 'gpt-6.3-astra' } },
   };
   let nextError;
-  const panel = module.exports.settingsPanel(async args => {
+  const panel = settingsPanel(async args => {
     calls.push(args);
     if (nextError) {
       const err = nextError;

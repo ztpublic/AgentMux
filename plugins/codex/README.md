@@ -1,6 +1,6 @@
 # AgentMux for Codex
 
-Codex coordinates and verifies the work. Antigravity handles assignments through the local `agy acp --stdio` interface. Each worker has its own Antigravity conversation. A local Node.js daemon keeps work running when an MCP client disconnects.
+Codex coordinates and verifies the work. Choose Gemini (default), GPT or Grok for assignments. Each worker has its own conversation. A local Node.js daemon keeps work running when an MCP client disconnects.
 
 ## Install
 
@@ -13,7 +13,7 @@ codex plugin marketplace add "$PWD"
 codex plugin add mux@agent-mux-local
 ```
 
-**Upgrading an existing installation** — Finish active work, then run `codex plugin remove agent-mux@agent-mux-local` followed by `codex plugin add mux@agent-mux-local`. The existing marketplace and session data stay in place.
+**Upgrading an existing installation** — Finish active work, then run `codex plugin add mux@agent-mux-local` again from the updated checkout. If you installed the older plugin named `agent-mux`, first run `codex plugin remove agent-mux@agent-mux-local`. The existing marketplace and session data stay in place.
 
 Start a new Codex session. Open `/skills` or type `$` and choose an AgentMux skill. The names below are the ones Codex reports through `skills/list`. Codex uses [explicit skill mentions](https://learn.chatgpt.com/docs/build-skills) for these workflows. The original Antigravity slash commands correspond to the following skills.
 
@@ -36,14 +36,14 @@ Codex coordinator
        └─ Local daemon on a private Unix socket
             ├─ Session records, board, questions and project notes
             ├─ Git worktrees and reports from Combine
-            ├─ Loopback dashboard on demand
-            └─ agy acp per turn
+            ├─ Live board for the conversation panel and local browser
+            └─ agy acp, grok agent stdio or codex app-server
                  └─ Scoped worker tools for files and team communication
 ```
 
 ### Sessions and background work
 
-- `session_create` starts a worker asynchronously. Use its stable `threadId` with `session_read`, `session_wait`, `session_status`, `session_history`, `session_result`, `session_fork` and `session_worktree`. The native `agyThreadId` arrives during startup. A prompt can fail even after the CLI creates a conversation.
+- `session_create` starts a worker asynchronously. Use its stable `threadId` with `session_read`, `session_wait`, `session_status`, `session_history`, `session_result`, `session_fork` and `session_worktree`. The provider’s `nativeThreadId` arrives during startup. A prompt can fail even after the CLI creates a conversation.
 - `session_send` resumes an idle conversation. Supply the latest `expectedTurnId` and a stable `requestId` to avoid duplicate retries. `session_queue` combines pending guidance into the next turn. `session_interrupt` cancels an exact plugin-owned turn and clears pending messages. `session_steer` cancels that turn and resumes the same conversation with the requested guidance. ACP has no live prompt injection in this adapter. Unfinished turns are marked interrupted on daemon restart and are never replayed automatically.
 - `session_set_access` can pause edits on an idle writable session with `access="readonly"` and restore them with `access="accept-edits"`. Both require the latest `expectedTurnId` and take effect on the next turn. The original checkout stays in place. Read-only sessions and external attachments cannot be upgraded.
 - `session_list` defaults to managed sessions. Use `source="agy"` with an absolute workspace to discover saved conversations visible to the local CLI. The native cursor paginates these results. `session_attach` observes an existing ID from that workspace. The daemon checks update timestamps every 15 seconds. External timestamps can miss updates or reflect metadata changes. Only turns run by the plugin have a confirmed end signal. Observation starts read-only. Enable `allowQueue` only to resume a known idle conversation after checking ownership. A resumed attachment uses read-only mode. `session_detach` stops monitoring and leaves the original conversation in place.
@@ -52,11 +52,31 @@ Codex coordinator
 
 ### Workers, boards and verification
 
-`swarm_create` starts a shared team. Use `worker_spawn` to launch parallel members and `swarm_add_session` or `swarm_remove_session` to change idle memberships in the same project and host conversation. `worker_wait` can return on a board update or question. `worker_result` includes the handoff and optional diff and logs. Use `worker_steer` to queue follow-ups or `worker_cancel` to stop work. `worker_fork` uses native ACP forking. A read-only fork can inspect the writer's checkout.
+`swarm_create` starts a shared team. Use `worker_spawn` to launch parallel members and `swarm_add_session` or `swarm_remove_session` to change idle memberships in the same project and host conversation. `worker_wait` can return on a board update or question. `worker_result` includes the handoff and optional diff and logs. Use `worker_steer` to queue follow-ups or `worker_cancel` to stop work. Only Antigravity workers support `worker_fork` here. A read-only fork can inspect the writer's checkout.
 
 `board_post` and `board_read` share messages. Mentions of `@name` or `@all` can start another turn, even after an earlier one finished. Unavailable recipients appear in `relayTo`. Peer wakeups stop after 16 deliveries until a coordinator post. Workers receive short-lived credentials for their own team, handoff, question and workspace search tools. Use `swarm_status` with `close=true` to close a finished team.
 
-`open_board` returns a private loopback URL. Scope it to the current `hostConversationId` or `swarmId`. Omitting both includes all sessions. The dashboard groups work by project and provides a live board, mention graph, history, logs and diffs. Anyone with the link on the machine can view that scope and post messages that may start turns. Links expire on daemon restart. Keep them private.
+### Live board
+
+`$mux:swarm`, `$mux:delegate`, `$mux:bot` and `$mux:review` instruct Codex to open the board once when work starts. Combine runs outside the board. To reopen the panel, ask Codex to “show the AgentMux board for this chat.” The board refreshes while visible. It groups sessions by project and shows messages, mentions, history, logs and diffs.
+
+On clients that support [OpenAI conversation panels](https://developers.openai.com/plugins/build/extensions), `open_board` provides an MCP App. The embedded view reads data through the host and posts messages through a separate action. If the host cannot display the app, Codex uses the [built-in browser](https://learn.chatgpt.com/docs/browser) beside the chat where available. Terminal clients can use the private link. The plugin never launches Chrome or another external app.
+
+Use `hostConversationId` to see the current conversation, `swarmId` to open a team within its conversation, or `threadId` for a single session. With no IDs, including a manual launch from the conversation menu, the dashboard lists all managed sessions. Anyone on the machine with a private link can read its scope and post to visible boards. Mentions can start turns. Links expire on daemon restart.
+
+### Choosing workers
+
+Open the gear in the board header and choose **Plugin settings → Subagents**. Set a default worker for each of **Swarm**, **Delegate**, **Bot** and **Review**. **Combine** starts with GPT and Gemini. Select Grok to run all three, then deselect one if you prefer a different pair. Changes save immediately for new assignments. Existing sessions keep their provider.
+
+The provider IDs are `codex` (GPT), `antigravity` (Gemini) and `grok`. Use `provider` on `worker_spawn`, `session_create` or `code_review` for a single assignment. Pass `workflow="delegate"` to `worker_spawn` for Delegate. It otherwise uses Swarm. Omit model and effort to use each CLI’s configured defaults. A failed provider reports an error without silently switching to another account.
+
+For Grok, install the CLI and sign in with `grok login` if needed. AgentMux uses the CLI’s cached login over ACP (tested with Grok CLI 2.0.31). It requests a read-only or workspace sandbox and disables Bash, web search and nested agents. A Grok session can resume with its original access. Start a fresh worker to change access or branch a conversation. Review the data you share with each selected provider.
+
+The embedded Codex panel can open settings from any conversation. In a browser, use a global `open_board` link without conversation, team or session IDs. Anyone with that global link can change settings. The plugin stores them in `settings.json` under its own data directory. The **Codex → Fast mode** setting applies to new GPT workers started by the daemon. A native Combine subagent inherits its host’s configuration.
+
+### Worker permissions and worktrees
+
+GPT workers use Codex’s read-only or workspace-write sandbox. The following table describes Antigravity’s behavior.
 
 | Mode | Behavior |
 | --- | --- |
@@ -72,17 +92,15 @@ Inspect with `worker_worktree` or `session_worktree` and `action="diff"`. Mergin
 
 `code_review` creates an independent read-only reviewer. The plugin prepares a patch for uncommitted, base-branch or commit scopes. Uncommitted review includes staged, unstaged and non-ignored untracked files. Use a custom scope to restrict the brief to selected files. Large patches may be truncated. A timed-out review continues in its worker.
 
-#### Two independent approaches, one result
+#### Combine two or three results
 
-The coordinator gives Codex and Antigravity the same task, waits for both and checks each result against the same requirements. The final response leads with the result, then briefly explains why the coordinator used one provider’s approach or how it combined their contributions.
+1. `combine_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It uses the saved selection unless you supply `providers` with two or three distinct IDs. The selection stays fixed for the run.
+2. The daemon starts the selected external CLIs in parallel. When the host is selected, give the returned `workerPrompt` to one fresh native subagent. Keep the token private. That worker claims its checkout with `combine_claim_worktree` for edits and finishes with `combine_submit`. Record a confirmed launch failure or missing submission with `status="failed"`. If no prompt is returned, skip the native launch.
+3. Call `combine_wait` with `combineId`. It waits for every selected worker and returns results keyed by provider ID, including individual failures. Resume a disconnected wait with the same ID. For large reports, follow `nextPage` using `page` and the same `maxDiffBytes`. Check each report against the task and disclose any gaps.
+4. `readonly` needs no Git repository. In `worktree` mode every worker starts at the same committed HEAD. Inspect the review checkouts for omitted or truncated diffs. Use `combine_land` with one successful `provider` to stage a base in a clean source checkout. Integrate useful additions from the other workers and test the result.
+5. After preserving the work, call `combine_cleanup`. To cancel early, stop any native worker first and pass `cancel=true`.
 
-1. `combine_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It starts Antigravity. Give the returned `workerPrompt` to one fresh Codex subagent. Keep the token private.
-2. The native worker calls `combine_claim_worktree` for edits and finishes with `combine_submit`. The coordinator waits for the native worker so it can record a confirmed launch failure or missing submission with `status="failed"`.
-3. `combine_wait` takes `combineId` and blocks until both workers finish or the run is cancelled. It returns `results.codex` and `results.antigravity`, including errors for failed workers. Large replies use labeled `sections`. Repeat the call with `page` set to each `nextPage` until it is null. Keep the same `maxDiffBytes` on all pages. A disconnected wait can resume with the same ID.
-4. `readonly` needs no Git repository. In `worktree` mode, both workers start from the same committed HEAD. Inspect the review checkouts, including any files omitted from a truncated diff. To apply a base, call `combine_land` with `provider` set to `codex` or `antigravity`. The default squash stages changes in a clean source checkout. Incorporate useful additions and test the combined result.
-5. `combine_cleanup` removes the checkouts after the work is preserved. To cancel early, stop the native worker first and pass `cancel=true`.
-
-The native worker needs permission to edit the assigned checkout under the data directory. The coordinator uses `wait_agent` before collecting the results. Combine has no deadline. The plugin sets the [Codex MCP request timeout](https://learn.chatgpt.com/docs/extend/mcp) to 24 hours. If it expires, the coordinator resumes waiting with the same Combine ID. Other daemon requests keep their own deadlines.
+When selected, the native worker needs permission to edit the assigned checkout under the data directory. For that worker the coordinator uses `wait_agent` before collecting the results. Combine has no deadline. The plugin sets the [Codex MCP request timeout](https://learn.chatgpt.com/docs/extend/mcp) to 24 hours. If it expires, the coordinator resumes waiting with the same Combine ID. Other daemon requests keep their own deadlines.
 
 When enabled, the [Codex hooks](https://learn.chatgpt.com/docs/hooks) block unrelated local tools and premature completion in the coordinating thread while work is pending. Hosted tools such as web search bypass tool hooks, so the skill also requires exclusive foreground waiting. The plugin cannot suspend the host model itself.
 
@@ -92,6 +110,10 @@ The daemon reads environment settings at startup. The plugin forwards the follow
 
 | Variable | Default |
 | --- | --- |
+| `AGENT_MUX_GROK_BIN` | `grok` on PATH, `~/.local/bin` or `~/.grok/bin` |
+| `AGENT_MUX_GROK_MODEL` / `AGENT_MUX_GROK_EFFORT` | Grok CLI defaults |
+| `AGENT_MUX_AGY_BIN` / `AGENT_MUX_AGY_MODEL` / `AGENT_MUX_AGY_EFFORT` | Antigravity executable, model and effort overrides |
+| `AGENT_MUX_CODEX_BIN` | `codex` on PATH |
 | `AGENT_MUX_BIN` | `agy` on PATH or `~/.local/bin/agy` |
 | `AGENT_MUX_MODEL` | Current agy model. Check `agy models` before overriding. |
 | `AGENT_MUX_DEFAULT_EFFORT` | Current agy effort. Unsupported model and effort pairs fail explicitly. |

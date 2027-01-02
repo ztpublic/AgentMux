@@ -16,8 +16,8 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "build:ui": "npm --prefix plugins/antigravity run build:ui",
-    "test": "npm run test:antigravity && npm run test:codex",
+    "build:ui": "npm --prefix plugins/antigravity run build:ui -- --both",
+    "test": "npm run test:antigravity && npm run test:codex && node --test test/*.test.mjs",
     "test:antigravity": "npm --prefix plugins/antigravity test",
     "test:codex": "npm --prefix plugins/codex test",
     "test:live": "npm --prefix plugins/antigravity run test:live",

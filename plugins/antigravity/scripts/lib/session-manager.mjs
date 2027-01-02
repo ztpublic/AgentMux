@@ -6,6 +6,7 @@ import { checkId, isAnswer, taskSummary } from './desktop-sessions.mjs';
 import { sanitizeName } from './state-store.mjs';
 import { requireSidecar } from './session-bridge.mjs';
 
+const usesAcp = w => w?.provider === 'grok' || w?.provider === 'antigravity';
 const busy = w => ['starting', 'working'].includes(w.status);
 const terminal = d => !d || ['ended', 'aborted'].includes(d.phase);
 const changed = () => new Error('The active turn changed. Refresh the session before taking another action.');
@@ -105,7 +106,7 @@ export class SessionManager {
       : !active;
     if (watch && !base) base = this.bridge.status(entry).sessions.find(s => s.threadId === threadId);
     const item = watch ? { ...base, projectWorkspace: base.workspace, source: 'desktop' } : {
-      threadId, source: 'worker', title: worker.sessionTitle || (swarm ? '@' + worker.name + ' · ' + swarm.title : worker.name),
+      threadId, source: 'worker', provider: worker.provider ?? 'codex', title: worker.sessionTitle || (swarm ? '@' + worker.name + ' · ' + swarm.title : worker.name),
       name: worker.name, workspace: worker.cwd, projectWorkspace: projectWorkspace(worker),
       ...(worker.projectId && { projectId: worker.projectId }), status: worker.status, mode: worker.mode, sandbox: worker.sandbox,
       turnId: worker.turnId, lastActivity: worker.lastActivity, runStartedAt: worker.startedAt,
@@ -122,12 +123,12 @@ export class SessionManager {
     const prompt = question || (watch ? this.bridge.questions.describe(watch) : this.bridge.questions.workerView(worker));
     if (prompt) item.question = prompt;
     else delete item.question;
-    item.control = { owner, canSend: !!canSend && !prompt, canSteer: control && !prompt, canInterrupt: control,
+    item.control = { owner, canSend: !!canSend && !prompt, canSteer: control && !prompt && !usesAcp(worker), canInterrupt: control,
       canOpen: !!watch && !this.bridge.runner.active.has(threadId) };
     if (worker?.queuedMentions?.length) item.control.hasQueuedMentions = true;
     if (options.app) {
       item.control.token = this.token(entry, options.scope);
-      if (worker && this.c.speed?.supports(worker.model)) {
+      if (!usesAcp(worker) && worker && this.c.speed?.supports(worker.model)) {
         item.control.nextFast = worker.fast ?? worker.lastFast ?? this.c.speed.inherited;
         item.control.speedPending = active && worker.fast != null && worker.fast !== worker.lastFast;
       }
@@ -194,6 +195,7 @@ export class SessionManager {
     requireSidecar(this.c.store, hostConversationId);
     messageText(message);
     const source = fork ? this.resolve(args) : null;
+    if (usesAcp(source?.worker)) throw new Error('Only Codex sessions can be forked.');
     if (source?.watch && !source.watch.allowQueue) throw new Error('Cannot fork a read-only attachment.');
     const workspace = source?.worker?.cwd || source?.watch?.workspace || args.workspace;
     if (!workspace || !path.isAbsolute(workspace)) throw new Error('An absolute workspace is required.');
@@ -243,6 +245,7 @@ export class SessionManager {
     if (!worker) throw new Error('Manage Desktop attachment permissions in Codex Desktop.');
     if (!args.expectedTurnId || args.expectedTurnId !== worker.turnId) throw changed();
     this.#assertIdle(worker);
+    if (usesAcp(worker)) throw new Error('Start a new session to change this provider’s sandbox.');
     if (worker.status !== 'waiting' || !['shared', 'worktree'].includes(worker.mode) ||
         !['workspace-write', 'danger-full-access'].includes(worker.sandbox)) {
       throw new Error('Select a waiting, write-capable plugin session.');
@@ -424,6 +427,13 @@ export class SessionManager {
     const { client, turnId } = handle;
     this.pending.add(threadId);
     try {
+      if (handle.run?.abort) {
+        if (action === 'steer') throw new Error('No in-place steering for ACP sessions. Interrupt and send a follow-up.');
+        handle.run.cancelled = true;
+        handle.run.worker.queuedMentions = [];
+        handle.run.abort.abort();
+        return { threadId, turnId, status: 'interrupt-requested' };
+      }
       if (action === 'steer') {
         if (entry.watch?.question || entry.worker?.asyncQuestion || isAnswer(args.message) ||
             this.bridge.questions.blocking(threadId)) {
@@ -444,6 +454,14 @@ export class SessionManager {
 
   async history(args, entry = this.resolve(args)) {
     const { threadId, worker, watch } = entry;
+    if (usesAcp(worker)) {
+      const messages = worker.history || [];
+      const end = args.cursor == null ? messages.length : Number(args.cursor);
+      if (!Number.isSafeInteger(end) || end < 0 || end > messages.length) throw new Error('Invalid history cursor.');
+      const start = Math.max(0, end - 20);
+      return { threadId, messages: messages.slice(start, end).map(m => ({ ...m, text: m.text.slice(0, 12000) })),
+        nextCursor: start ? String(start) : null };
+    }
     // Read existing messages without resuming a second copy. Never use a
     // different app server's persisted turn status as proof of ownership.
     let cursor = args.cursor;
@@ -487,7 +505,7 @@ export class SessionManager {
     if (args.action === 'answer') return this.bridge.questions.answer(scoped);
     if (((entry.watch || entry.worker).turnId ?? null) !== (args.expectedTurnId ?? null)) throw changed();
     if (args.action === 'speed') {
-      if (!entry.worker) throw new Error('Manage attachment speed in Codex Desktop.');
+      if (!entry.worker || usesAcp(entry.worker)) throw new Error('Manage attachment speed in Codex Desktop.');
       const { fast, threadId } = args;
       if (typeof fast !== 'boolean' || !this.c.speed.supports(entry.worker.model)) {
         throw new Error('Select a supported session speed.');

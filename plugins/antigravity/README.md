@@ -1,6 +1,6 @@
 # AgentMux — Antigravity Multi-Agent Plugin
 
-An [Antigravity](https://antigravity.google) plugin that turns **Gemini** into a lean **Coordinator & Synthesizer** while multiplexing and orchestrating external coding agent workers (currently **OpenAI Codex** over `codex app-server` using `gpt-6.3-astra` at `xhigh` / `max` / `ultra`, and designed to support additional backends such as Claude Code and Grok)—complete with a shared `@mention` board, Git worktree isolation, a Combine mode for independent solutions, adversarial review, and a live interactive MCP App dashboard.
+Coordinate GPT, Gemini and Grok workers from [Antigravity](https://antigravity.google). AgentMux supports a shared `@mention` board, isolated Git worktrees, independent solutions with Combine, code reviews and a live dashboard.
 
 ## Why AgentMux?
 
@@ -27,6 +27,7 @@ Antigravity (Gemini Coordinator)
       ├── Session registry                         (thread, workspace, optional Swarm role)
       ├── Atomic State Store + Shared @mention Board (board.jsonl + wakeup scheduler)
       ├── Git Worktree Manager                     (isolated branch + diff + merge + cleanup)
+      ├── ACP per turn for Gemini and Grok         (scoped worker tools)
       └── Persistent `codex app-server --stdio`    (multiplexed worker threads + dynamicTools)
            ├── @worker-a  (worktree, gpt-6.3-astra, xhigh/max/ultra)
            ├── @worker-b  (worktree, gpt-6.3-astra, xhigh/max/ultra)
@@ -42,8 +43,8 @@ Antigravity (Gemini Coordinator)
 | `/mux-bot <request>` | Follow an existing Codex Desktop thread or delegate a new task and get a completion notice in this Antigravity Desktop conversation. |
 | `/mux-swarm <goal>` | Full multi-worker swarm: Gemini decomposes the task, opens the live dashboard, spawns parallel workers on isolated worktrees, coordinates via the shared `@mention` board, verifies diffs with a read-only `@verifier`, lands approved changes, and synthesizes the final result. |
 | `/mux-delegate <task>` | Lightweight 1–N worker delegation for concrete investigation, evidence collection, debugging, or coding without full swarm ceremony. |
-| `/mux-combine <task>` | Give Codex and Antigravity the same task. Wait for both, verify the evidence and combine their work. |
-| `/mux-review [scope]` | Independent read-only adversarial code review of uncommitted changes, a base branch, a commit, or custom targets at `xhigh`/`max`. |
+| `/mux-combine <task>` | Give two or three selected workers the same task, verify the evidence and combine their work. |
+| `/mux-review [scope]` | Independent read-only adversarial code review of uncommitted changes, a base branch, a commit, or custom targets. |
 
 ---
 
@@ -87,6 +88,16 @@ agy plugin validate ~/.gemini/config/plugins/agent-mux --strict --json
 Antigravity automatically discovers the plugin directory under `~/.gemini/config/plugins/agent-mux/`—no `npm install`, no build step, and no manual edits to `config.json` required.
 
 ---
+
+## Choosing workers
+
+Open the gear in the board header and choose **Plugin settings → Subagents**. Set a default worker for each of **Swarm**, **Delegate**, **Bot** and **Review**. **Combine** starts with GPT and Gemini. Select Grok to run all three, then deselect one if you prefer a different pair. Changes save immediately for new assignments. Existing sessions keep their provider.
+
+The provider IDs are `codex` (GPT), `antigravity` (Gemini) and `grok`. Use `provider` on `worker_spawn`, `session_create` or `code_review` for a single assignment. Pass `workflow="delegate"` to `worker_spawn` for Delegate. It otherwise uses Swarm. Omit model and effort to use each CLI’s configured defaults. A failed provider reports an error without silently switching to another account.
+
+For Grok, install the CLI and sign in with `grok login` if needed. AgentMux uses the CLI’s cached login over ACP (tested with Grok CLI 2.0.31). It requests a read-only or workspace sandbox and disables Bash, web search and nested agents. A Grok session can resume with its original access. Start a fresh worker to change access or branch a conversation. Review the data you share with each selected provider.
+
+GPT is the default for single-provider workflows. Only Codex sessions support Desktop attachments, native forks and live steering here. For a busy ACP worker, wait for it to finish or interrupt it before sending a follow-up.
 
 ## Desktop sessions and background notifications
 
@@ -228,22 +239,23 @@ The Sidecar checks complete records every two seconds for questions, `task_compl
 
 ## Combine (`/mux-combine`)
 
-The coordinator gives Codex and Antigravity the same task, waits for both and checks each result against the same requirements. The final response leads with the result, then briefly explains why the coordinator used one provider’s approach or how it combined their contributions.
-
-1. `combine_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It starts Codex. Give the returned `workerPrompt` to one fresh Antigravity subagent. Keep the token private.
-2. The native worker calls `combine_claim_worktree` for edits and finishes with `combine_submit`. The coordinator waits for the native worker so it can record a confirmed launch failure or missing submission with `status="failed"`.
-3. `combine_wait` takes `combineId` and blocks until both workers finish or the run is cancelled. It returns `results.codex` and `results.antigravity`, including errors for failed workers. Large replies use labeled `sections`. Repeat the call with `page` set to each `nextPage` until it is null. Keep the same `maxDiffBytes` on all pages. A disconnected wait can resume with the same ID.
-4. `readonly` needs no Git repository. In `worktree` mode, both workers start from the same committed HEAD. Inspect the review checkouts, including any files omitted from a truncated diff. To apply a base, call `combine_land` with `provider` set to `codex` or `antigravity`. The default squash stages changes in a clean source checkout. Incorporate useful additions and test the combined result.
-5. `combine_cleanup` removes the checkouts after the work is preserved. To cancel early, stop the native worker first and pass `cancel=true`.
+1. `combine_start` takes an absolute `workspace`, a `task`, the root `hostConversationId` and a `mode`. It uses the saved selection unless you supply `providers` with two or three distinct IDs. The selection stays fixed for the run.
+2. The daemon starts the selected external CLIs in parallel. When the host is selected, give the returned `workerPrompt` to one fresh native subagent. Keep the token private. That worker claims its checkout with `combine_claim_worktree` for edits and finishes with `combine_submit`. Record a confirmed launch failure or missing submission with `status="failed"`. If no prompt is returned, skip the native launch.
+3. Call `combine_wait` with `combineId`. It waits for every selected worker and returns results keyed by provider ID, including individual failures. Resume a disconnected wait with the same ID. For large reports, follow `nextPage` using `page` and the same `maxDiffBytes`. Check each report against the task and disclose any gaps.
+4. `readonly` needs no Git repository. In `worktree` mode every worker starts at the same committed HEAD. Inspect the review checkouts for omitted or truncated diffs. Use `combine_land` with one successful `provider` to stage a base in a clean source checkout. Integrate useful additions from the other workers and test the result.
+5. After preserving the work, call `combine_cleanup`. To cancel early, stop any native worker first and pass `cancel=true`.
 
 The coordinator's [tool hook](https://antigravity.google/docs/hooks/) blocks unrelated tools during the wait and leaves subagents and other conversations free. The hub runs `combine_wait` in the foreground. The [host timeout](https://antigravity.google/docs/mcp/) is disabled for this server. All other daemon requests retain their own deadlines.
 
 ## Configuration (Environment Variables)
 
-All defaults enforce strict high-reasoning Codex execution out of the box and can be overridden via environment variables:
+These variables configure workers at daemon startup. The original model and reasoning defaults apply to Codex workers.
 
 | Variable | Default | Description |
 |---|---|---|
+| `AGENT_MUX_GROK_BIN` | `grok` on PATH, `~/.local/bin` or `~/.grok/bin` | Optional override. |
+| `AGENT_MUX_GROK_MODEL` / `AGENT_MUX_GROK_EFFORT` | Grok CLI defaults | Optional override. |
+| `AGENT_MUX_AGY_BIN` / `AGENT_MUX_AGY_MODEL` / `AGENT_MUX_AGY_EFFORT` | Antigravity executable, model and effort overrides | Optional override. |
 | `AGENT_MUX_BIN` | `codex` | Path to the `codex` executable. |
 | `AGENT_MUX_MODEL` | `gpt-6.3-astra` | Default Codex model slug. |
 | `AGENT_MUX_ALLOWED_MODELS` | `gpt-6.3-astra` | Comma-separated allowlist, or `*` to permit any model. |

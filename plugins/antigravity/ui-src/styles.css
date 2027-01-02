@@ -266,25 +266,40 @@ dialog .row { justify-content: flex-end }
 .settings-head, .settings-foot { padding: 14px 16px; flex: none }
 .settings-head { border-bottom: 1px solid var(--border) }
 .settings-head p { margin: 2px 0 0 }
+#settings-refresh { display: inline-flex; align-items: center; justify-content: center; padding: 6px; color: var(--muted); background: transparent }
+#settings-refresh:hover:enabled { background: var(--hover); color: var(--blue) }
 #settings-close { font-size: 20px; padding: 0 8px; border: none }
 #settings-notice { padding: 8px 16px; font-size: 12px; background: var(--info); color: var(--blue); border-bottom: 1px solid var(--border); flex: none }
 #settings-notice.error { background: var(--danger); color: var(--red) }
 .settings-body { flex: 1; min-height: 200px; display: flex; overflow: hidden }
 #settings-sections { width: 152px; flex: none; border-right: 1px solid var(--border); padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow: auto; background: var(--subtle) }
-#settings-sections button { justify-content: flex-start; border-color: transparent; background: transparent; color: var(--muted); padding: 7px 10px; font-size: 12.5px }
+#settings-sections button { justify-content: flex-start; border-radius: 8px; border-color: transparent; background: transparent; color: var(--muted); padding: 7px 10px; font-size: 12.5px }
 #settings-sections button:hover:enabled { background: var(--hover); color: var(--text) }
 #settings-sections button[aria-current=page] { background: var(--info); color: var(--blue) }
+#settings-sections button::after { display: none }
 #settings-sections .dot { margin-left: auto }
-#settings-content { flex: 1; min-width: 0; padding: 16px; overflow: auto; display: flex; flex-direction: column; gap: 14px }
+#settings-content { flex: 1; min-width: 0; padding: 14px 16px; overflow: auto; display: flex; flex-direction: column; gap: 10px }
 .settings-section-head { border-bottom: 1px solid var(--border); padding-bottom: 10px }
 .settings-section-head p { margin: 3px 0 0 }
+.provider-summary { display: grid; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--border) }
+.provider-summary h3 { font-size: 13px; margin: 2px 0 }
+.provider-card { padding: 9px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--subtle) }
+.provider-summary-head { display: flex; gap: 7px; align-items: center; flex-wrap: wrap }
+.provider-summary-head strong { font-size: 13px }
+.provider-summary-head button { margin-left: auto; color: var(--blue); padding: 4px 8px; font-size: 12px }
+.provider-card-values { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; margin: 6px 0 0 }
+.provider-card-values dt { font-size: 11px; color: var(--muted) }
+.provider-card-values dd { font-size: 12.5px; margin: 0; font-weight: 550; overflow-wrap: anywhere }
+#settings-content .tag { max-width: 100%; overflow-wrap: anywhere; white-space: normal }
+#settings-content .tag.warning { color: var(--amber); background: var(--warning) }
+#settings-content .tag.info { color: var(--blue); background: var(--info) }
 .settings-banner { padding: 9px 12px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere }
 .settings-banner.error { background: var(--danger); color: var(--red) }
 .settings-banner.warning { background: var(--warning); color: var(--amber) }
-.setting-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 16px; padding: 14px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg) }
+.setting-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg) }
 .setting-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px }
 .setting-meta p { margin: 0 }
-.setting-title-row { flex-wrap: wrap; gap: 6px }
+#settings-dialog .setting-title-row { justify-content: flex-start; flex-wrap: wrap; gap: 6px }
 .setting-status { color: var(--text) }
 .setting-hint { color: var(--quiet) }
 .setting-reset { margin-left: auto; border: none; background: transparent; color: var(--blue); padding: 2px 4px; font-size: 11.5px }
@@ -294,7 +309,12 @@ dialog .row { justify-content: flex-end }
 .segmented button { border: none; border-radius: 7px; background: transparent; color: var(--muted); padding: 5px 10px; font-size: 12px }
 .segmented button:hover:enabled { background: var(--hover); color: var(--text) }
 .segmented button[aria-checked=true] { background: var(--bg); color: var(--blue); box-shadow: 0 1px 2px #0b152b18 }
-.setting-select { min-width: 150px; background: var(--subtle) }
+.setting-select { min-width: 150px; max-width: 100%; background: var(--subtle); text-overflow: ellipsis }
+.setting-control { max-width: 100% }
+.provider-options { display: flex; flex-wrap: wrap; gap: 5px }
+.provider-options button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; font-size: 12px; border: 1px solid var(--border); border-radius: 8px }
+.provider-options [aria-pressed=true] { color: var(--blue); background: var(--info); border-color: var(--blue); opacity: 1 }
+.provider-options span { font-size: 14px; line-height: 1 }
 .setting-editor { display: flex; flex-direction: column; gap: 8px; min-width: min(260px, 100%) }
 .setting-input { width: 100%; background: var(--subtle) }
 .setting-input.mono { font: 12px/1.5 var(--mono) }
@@ -335,8 +355,13 @@ dialog .row { justify-content: flex-end }
   #inspector { min-height: 0 }
   .subnav span { display: none }
   .settings-body { flex-direction: column }
+  #settings-content { padding: 12px }
+  .provider-card { padding: 9px 10px }
+  .provider-summary-head { gap: 5px }
+  .provider-card-values { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px }
+  #settings-sections button { flex: none }
   #settings-sections { width: 100%; flex-direction: row; border-right: none; border-bottom: 1px solid var(--border); padding: 8px 12px }
-  .setting-control { width: 100% }
+  .setting-control, .setting-select { width: 100% }
   .segmented { width: 100% }
   .segmented button { flex: 1 }
 }

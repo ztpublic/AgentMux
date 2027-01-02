@@ -42,7 +42,7 @@ button:disabled { opacity: .55; cursor: default }
 .row, nav, .status { display: flex; align-items: center; gap: 10px }
 .spread { justify-content: space-between; flex-wrap: wrap }
 .wrap { width: min(1160px,94%); margin-inline: auto }
-header { background: var(--surface); border-bottom: 1px solid var(--line) }
+header { position: sticky; top: 0; z-index: 2; background: var(--surface); border-bottom: 1px solid var(--line) }
 header .wrap { min-height: 68px; padding-block: 12px; gap: 20px }
 header nav { margin-right: auto }
 nav { gap: 3px }
@@ -66,6 +66,7 @@ main { padding-block: 24px }
 .project { padding: 15px 18px }
 .session { padding: 13px 18px; display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 18px }
 .session, .worker { border-top: 1px solid var(--line) }
+.session strong, mark { overflow-wrap: anywhere }
 .session small, .worker small { display: block; margin-top: 3px; overflow-wrap: anywhere }
 .link { padding: 0; font-size: inherit; text-align: left; overflow-wrap: anywhere }
 .link:hover:enabled { text-decoration: underline; background: transparent }
@@ -110,11 +111,105 @@ dialog nav { flex-wrap: wrap; padding: 0 10px 10px; border-bottom: 1px solid var
   .session > .status { grid-column: 2; grid-row: 1 }
   .session > button { grid-column: 2 }
   .split { grid-template-columns: 1fr }
-  #roster { max-height: 230px }
+  #roster { max-height: min(230px,22dvh) }
+  #feed, #edges { overscroll-behavior: auto }
   .board { height: max(480px,75dvh) }
   #picker, #search { width: 100% }
   main { padding-block: 14px }
 }
+@media (max-width: 340px) {
+  header .wrap { padding-block: 6px }
+  header h1 svg { display: none }
+  .session { padding: 10px 12px; grid-template-columns: minmax(0,1fr) }
+  .session > .status, .session > button { grid-area: auto }
+  form, #feed, #edges, dialog > div { padding-inline: 12px }
+  nav { flex-wrap: wrap }
+}
+#settings-dialog { --border: var(--line); --subtle: var(--surface); --info: var(--hover); --quiet: var(--muted);
+  --danger: var(--bg); --warning: var(--bg); --amber: var(--red) }
+#settings-dialog .identity { flex: 1 }
+#settings-dialog .small, #settings-dialog .tag { color: var(--muted); font-size: 12px }
+#settings-dialog .truncate { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+#settings-dialog .tag { font-size: 11px; border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px }
+#settings-dialog nav { align-items: stretch; flex-wrap: nowrap }
+#settings-dialog nav button { display: flex; gap: 5px; align-items: center }
+#settings-dialog .dot { background: var(--blue); border-radius: 50%; width: 6px; height: 6px }
+#settings-dialog .settings-body { padding: 0 }
+#open-settings { display: flex; padding: 8px }
+/* SETTINGS STYLES */
+#settings-dialog { padding: 0; width: 660px; max-width: calc(100vw - 16px); max-height: 88dvh }
+#settings-dialog[open] { display: flex; flex-direction: column }
+.settings-head, .settings-foot { padding: 14px 16px; flex: none }
+.settings-head { border-bottom: 1px solid var(--border) }
+.settings-head p { margin: 2px 0 0 }
+#settings-refresh { display: inline-flex; align-items: center; justify-content: center; padding: 6px; color: var(--muted); background: transparent }
+#settings-refresh:hover:enabled { background: var(--hover); color: var(--blue) }
+#settings-close { font-size: 20px; padding: 0 8px; border: none }
+#settings-notice { padding: 8px 16px; font-size: 12px; background: var(--info); color: var(--blue); border-bottom: 1px solid var(--border); flex: none }
+#settings-notice.error { background: var(--danger); color: var(--red) }
+.settings-body { flex: 1; min-height: 200px; display: flex; overflow: hidden }
+#settings-sections { width: 152px; flex: none; border-right: 1px solid var(--border); padding: 12px 10px; display: flex; flex-direction: column; gap: 4px; overflow: auto; background: var(--subtle) }
+#settings-sections button { justify-content: flex-start; border-radius: 8px; border-color: transparent; background: transparent; color: var(--muted); padding: 7px 10px; font-size: 12.5px }
+#settings-sections button:hover:enabled { background: var(--hover); color: var(--text) }
+#settings-sections button[aria-current=page] { background: var(--info); color: var(--blue) }
+#settings-sections button::after { display: none }
+#settings-sections .dot { margin-left: auto }
+#settings-content { flex: 1; min-width: 0; padding: 14px 16px; overflow: auto; display: flex; flex-direction: column; gap: 10px }
+.settings-section-head { border-bottom: 1px solid var(--border); padding-bottom: 10px }
+.settings-section-head p { margin: 3px 0 0 }
+.provider-summary { display: grid; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--border) }
+.provider-summary h3 { font-size: 13px; margin: 2px 0 }
+.provider-card { padding: 9px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--subtle) }
+.provider-summary-head { display: flex; gap: 7px; align-items: center; flex-wrap: wrap }
+.provider-summary-head strong { font-size: 13px }
+.provider-summary-head button { margin-left: auto; color: var(--blue); padding: 4px 8px; font-size: 12px }
+.provider-card-values { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; margin: 6px 0 0 }
+.provider-card-values dt { font-size: 11px; color: var(--muted) }
+.provider-card-values dd { font-size: 12.5px; margin: 0; font-weight: 550; overflow-wrap: anywhere }
+#settings-content .tag { max-width: 100%; overflow-wrap: anywhere; white-space: normal }
+#settings-content .tag.warning { color: var(--amber); background: var(--warning) }
+#settings-content .tag.info { color: var(--blue); background: var(--info) }
+.settings-banner { padding: 9px 12px; border-radius: 8px; font-size: 12px; overflow-wrap: anywhere }
+.settings-banner.error { background: var(--danger); color: var(--red) }
+.settings-banner.warning { background: var(--warning); color: var(--amber) }
+.setting-row { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--bg) }
+.setting-meta { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 4px }
+.setting-meta p { margin: 0 }
+#settings-dialog .setting-title-row { justify-content: flex-start; flex-wrap: wrap; gap: 6px }
+.setting-status { color: var(--text) }
+.setting-hint { color: var(--quiet) }
+.setting-reset { margin-left: auto; border: none; background: transparent; color: var(--blue); padding: 2px 4px; font-size: 11.5px }
+.setting-reset:hover:enabled { background: transparent; text-decoration: underline }
+.setting-control { flex: none; align-self: center }
+.segmented { display: inline-flex; padding: 2px; border: 1px solid var(--border); border-radius: 9px; background: var(--subtle); gap: 2px }
+.segmented button { border: none; border-radius: 7px; background: transparent; color: var(--muted); padding: 5px 10px; font-size: 12px }
+.segmented button:hover:enabled { background: var(--hover); color: var(--text) }
+.segmented button[aria-checked=true] { background: var(--bg); color: var(--blue); box-shadow: 0 1px 2px #0b152b18 }
+.setting-select { min-width: 150px; max-width: 100%; background: var(--subtle); text-overflow: ellipsis }
+.setting-control { max-width: 100% }
+.provider-options { display: flex; flex-wrap: wrap; gap: 5px }
+.provider-options button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 9px; font-size: 12px; border: 1px solid var(--border); border-radius: 8px }
+.provider-options [aria-pressed=true] { color: var(--blue); background: var(--info); border-color: var(--blue); opacity: 1 }
+.provider-options span { font-size: 14px; line-height: 1 }
+.setting-editor { display: flex; flex-direction: column; gap: 8px; min-width: min(260px, 100%) }
+.setting-input { width: 100%; background: var(--subtle) }
+.setting-input.mono { font: 12px/1.5 var(--mono) }
+.setting-editor-actions { justify-content: flex-end }
+.settings-foot { border-top: 1px solid var(--border); justify-content: space-between; gap: 12px; background: var(--subtle) }
+#settings-path { flex: 1; min-width: 0; user-select: text; color: var(--muted) }
+@media (max-width: 640px) {
+  .settings-body { flex-direction: column }
+  #settings-content { padding: 12px }
+  .provider-card { padding: 9px 10px }
+  .provider-summary-head { gap: 5px }
+  .provider-card-values { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px }
+  #settings-sections button { flex: none }
+  #settings-sections { width: 100%; flex-direction: row; border-right: none; border-bottom: 1px solid var(--border); padding: 8px 12px }
+  .setting-control, .setting-select { width: 100% }
+  .segmented { width: 100% }
+  .segmented button { flex: 1 }
+}
+/* END SETTINGS STYLES */
 </style>
 </head>
 <body>
@@ -134,13 +229,16 @@ dialog nav { flex-wrap: wrap; padding: 0 10px 10px; border-bottom: 1px solid var
     </nav>
     <span id="live" role="status">Connecting</span>
     <button id="refresh">Refresh</button>
+    <button id="open-settings" aria-label="Plugin settings" title="Plugin settings">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
   </div>
 </header>
 <main class="wrap">
   <p id="failure" role="alert"></p>
   <section id="projects" aria-label="Projects">
     <div class="row spread controls">
-      <h2 id="count">Antigravity sessions</h2>
+      <h2 id="count">Worker sessions</h2>
       <input type="search" id="search" placeholder="Filter sessions…" aria-label="Filter sessions by title, project, ID, or status">
     </div>
     <div id="groups"></div>
@@ -176,6 +274,31 @@ dialog nav { flex-wrap: wrap; padding: 0 10px 10px; border-bottom: 1px solid var
     </div>
   </section>
 </main>
+<!-- SETTINGS DIALOG -->
+<dialog id="settings-dialog" aria-labelledby="settings-title">
+    <div class="row settings-head">
+      <div class="identity">
+        <h2 id="settings-title">Plugin settings</h2>
+        <p class="small">Persisted in plugin data across updates</p>
+      </div>
+      <button id="settings-refresh" type="button" aria-label="Refresh settings" title="Refresh detected models and defaults">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/>
+        </svg>
+      </button>
+      <button id="settings-close" aria-label="Close settings">×</button>
+    </div>
+    <div id="settings-notice" role="status" hidden></div>
+    <div class="settings-body">
+      <nav id="settings-sections" aria-label="Settings sections"></nav>
+      <div id="settings-content"></div>
+    </div>
+    <div class="row settings-foot">
+      <code id="settings-path" class="small truncate"></code>
+      <button id="settings-reset-section" type="button" disabled>Reset section</button>
+    </div>
+  </dialog>
+<!-- END SETTINGS DIALOG -->
 <dialog id="inspector" aria-labelledby="title">
   <div>
     <div class="row spread"><h2 id="title"></h2><button id="close" autofocus>Close</button></div>
@@ -221,7 +344,123 @@ function badge(status) {
   return el('span', 'status ' + tone, status || 'Unknown');
 }
 
+// The same HTML runs at a private loopback URL or in a sandboxed MCP App.
+// A frame uses only the host bridge. The private URL never becomes a browser location.
+const app = window.parent && window.parent !== window ? appConnection(window.parent) : null;
+let appRoute = '';
+
+function appConnection(host) {
+  const pendingCalls = new Map();
+  let sequence = 0, origin, initialized = false, closed = false, token, linkTimer;
+
+  function send(message) {
+    const target = /^https?:\/\//.test(origin) ? origin : '*';
+    host.postMessage({ jsonrpc: '2.0', ...message }, target);
+  }
+
+  function rpc(method, params) {
+    return new Promise((resolve, reject) => {
+      if (closed) throw new Error('Dashboard closed.');
+      const id = ++sequence;
+      const timer = setTimeout(() => {
+        pendingCalls.delete(id);
+        reject(new Error('The dashboard host timed out. Try Refresh.'));
+      }, 20000);
+      pendingCalls.set(id, { resolve, reject, timer });
+      try { send({ id, method, params }); }
+      catch (error) { clearTimeout(timer); pendingCalls.delete(id); reject(error); }
+    });
+  }
+
+  function unpack(result) {
+    const text = result?.content?.[0]?.text;
+    if (result?.isError) throw new Error(result.structuredContent?.error || text || 'Dashboard request failed.');
+    if (result?.structuredContent) return result.structuredContent;
+    try { return JSON.parse(text); }
+    catch { throw new Error('The host returned an invalid dashboard result.'); }
+  }
+
+  function theme(context) {
+    if (['light','dark'].includes(context?.theme)) document.documentElement.style.colorScheme = context.theme;
+  }
+
+  function acceptLink(params) {
+    // Bind this frame once. Other tool notifications must not change its scope.
+    if (token) return;
+    let data;
+    try { data = unpack(params); } catch (error) {
+      if (params?.isError) connectionError(error);
+      return;
+    }
+    const match = /^http:\/\/127\.0\.0\.1:\d{1,5}\/([a-f0-9]{48})\/(?:#(swarm=[^#]*))?$/.exec(data?.url);
+    if (!match) return;
+    token = match[1];
+    appRoute = match[2] || '';
+    clearTimeout(linkTimer);
+    if (initialized) beginPolling();
+  }
+
+  function receive(event) {
+    const msg = event.data;
+    if (closed || event.source !== host || (origin !== undefined && event.origin !== origin) || msg?.jsonrpc !== '2.0') return;
+    if (msg.method === 'ui/notifications/tool-result') return acceptLink(msg.params);
+    if (msg.method === 'ui/notifications/host-context-changed') return theme(msg.params);
+    if (msg.method === 'ui/resource-teardown' && msg.id != null) {
+      send({ id: msg.id, result: {} });
+      closed = true;
+      token = undefined;
+      clearTimeout(linkTimer);
+      clearInterval(polling);
+      document.onvisibilitychange = null;
+      window.removeEventListener('message',receive);
+      for (const call of pendingCalls.values()) {
+        clearTimeout(call.timer);
+        call.reject(new Error('Dashboard closed.'));
+      }
+      pendingCalls.clear();
+      return;
+    }
+    if (msg.method === 'ping' && msg.id != null) return send({ id: msg.id, result: {} });
+    if (msg.method || !pendingCalls.has(msg.id) || (!msg.error && !Object.hasOwn(msg,'result'))) return;
+    origin ??= event.origin;
+    const call = pendingCalls.get(msg.id);
+    pendingCalls.delete(msg.id);
+    clearTimeout(call.timer);
+    if (msg.error) call.reject(new Error(msg.error.message || 'Dashboard request failed.'));
+    else call.resolve(msg.result);
+  }
+
+  window.addEventListener('message',receive);
+  return {
+    get ready() { return initialized && Boolean(token) && !closed; },
+    async connect() {
+      if (closed) return;
+      $('refresh').disabled = true;
+      try {
+        const info = await rpc('ui/initialize', {
+          appInfo: { name: 'agent-mux', version: '0.2.0' },
+          appCapabilities: { availableDisplayModes: ['fullscreen'] },
+          protocolVersion: '2026-01-26',
+        });
+        if (closed) return;
+        theme(info?.hostContext);
+        send({ method: 'ui/notifications/initialized', params: {} });
+        initialized = true;
+        if (token) beginPolling();
+        else linkTimer = setTimeout(() => connectionError(new Error('No board received. Try Refresh.')),20000);
+      } catch (error) { if (!closed) connectionError(error); }
+    },
+    async call(action,args) {
+      if (!this.ready) throw new Error('Dashboard is disconnected.');
+      if (action === 'settings') return unpack(await rpc('tools/call', { name: 'ui_settings', arguments: { token, args } }));
+      const name = action === 'board_post' ? 'ui_post' : 'ui_board';
+      return unpack(await rpc('tools/call', { name, arguments: { token, action, ...(args && { args }) } }));
+    },
+  };
+}
+
 async function request(path, body) {
+  if (app) return app.call(body?.name || 'snapshot', body?.arguments);
   const response = await fetch('api/' + path, {
     cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(20000),
     // Keep the POST Origin header for the server's check, without sending the private link.
@@ -236,22 +475,90 @@ async function request(path, body) {
 }
 const tool = (name, args) => request('tool', { name, arguments: args });
 
+// SETTINGS SCRIPT
+var muxSettings=(()=>{var z=Object.defineProperty;var _=Object.getOwnPropertyDescriptor;var Q=Object.getOwnPropertyNames;var X=Object.prototype.hasOwnProperty;var Y=(t,e)=>{for(var s in e)z(t,s,{get:e[s],enumerable:!0})},Z=(t,e,s,d)=>{if(e&&typeof e=="object"||typeof e=="function")for(let r of Q(e))!X.call(t,r)&&r!==s&&z(t,r,{get:()=>e[r],enumerable:!(d=_(e,r))||d.enumerable});return t};var tt=t=>Z(z({},"__esModule",{value:!0}),t);var ot={};Y(ot,{settingsPanel:()=>at});const A=t=>document.getElementById(t),n=t=>String(t??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#39;"),D=t=>t instanceof Error?t.message:String(t);function O(t,e){const s=t.split("."),d={};let r=d;for(let m=0;m<s.length-1;m++){const p={};r[s[m]]=p,r=p}return r[s.at(-1)]=e,d}function P(t,e){let s=t;for(const d of e.split(".")){if(!s||typeof s!="object"||Array.isArray(s))return;s=s[d]}return s}function et(t){return t==="newSessions"?"New sessions":t==="immediate"?"Live":t==="restart"?"Restart required":""}const G=[["codex","GPT · Codex"],["antigravity","Gemini · Antigravity"],["grok","Grok"]],q={codex:"Codex",antigravity:"Antigravity",grok:"Grok",env:"Env"},U=t=>t.key.endsWith(".model")||t.key.endsWith(".effort"),I=t=>t?.valueLabel||t?.value||"CLI default";function nt(t,e){if(!e)return"";if(e.warning)return`<span class="tag warning" title="${n(e.warning)}">Check override</span>`;if(e.supported===!1){const s=U(t)?"Not configurable":"Unavailable";return`<span class="tag warning" title="${n(e.disabledReason||s)}">${s}</span>`}if(e.customized)return'<span class="tag info">Saved override</span>';if(U(t)){if(e.providerStatus==="unavailable"&&e.value==null)return`<span class="tag warning" title="${n(e.providerError)}">Unavailable</span>`;const s=q[e.source||""]||"Default";return`<span class="tag">${n(s)} · ${n(I(e))}</span>`}if(t.type==="boolean"&&e.source==="codex"&&typeof e.inherited=="boolean"){const s=t.ui?.labels,d=e.inherited?s?.on||"Enabled":s?.off||"Disabled";return`<span class="tag">Codex · ${n(d)}</span>`}return e.source==="codex"?'<span class="tag">Codex default</span>':'<span class="tag">Default</span>'}function st(t,e){if(!e)return"";if(U(t)){const s=I(e),d=e.source==="env"?"the environment":e.source==="default"?"the plugin defaults":"your "+(q[e.source||""]||"CLI")+" configuration",r=e.warning||e.disabledReason||(e.customized?`New sessions use ${s}.`:`Inheriting ${s} from ${d}.`);return e.providerError?r+" "+e.providerError:r}if(e.disabledReason)return e.disabledReason;if(t.type==="boolean"&&t.nullable&&e.stored===null){const s=t.ui?.labels;return typeof e.inherited=="boolean"?`Inheriting ${e.inherited?s?.on||"Enabled":s?.off||"Disabled"} from your Codex configuration${e.model?` (${e.model})`:""}.`:"Inheriting your local Codex configuration."}return""}function it(t){const e=G.map(([s,d])=>{const r=t.fields.find(o=>o.key===s+".model"),m=t.fields.find(o=>o.key===s+".effort");if(!r||!m)return"";const p=t.effective[r.key],w=t.effective[m.key],R=p?.warning||w?.warning,T=p?.source==="env"||w?.source==="env"?"Env":q[p?.source||""]||"Plugin",i=R?"Check override":p?.customized||w?.customized?"Saved override":p?.providerStatus==="unavailable"&&p.value==null?"Unavailable":T+" default",$=i==="Saved override"?" info":i==="Check override"||i==="Unavailable"?" warning":"";return`<div class="provider-card">
+      <div class="provider-summary-head">
+        <strong>${n(d)}</strong>
+        <span class="tag${$}" title="${n(R||p?.providerError||i)}">${n(i)}</span>
+        <button type="button" data-settings-section="${s}" aria-label="Configure ${n(d)}">Configure</button>
+      </div>
+      <dl class="provider-card-values">
+        <div><dt>Model</dt><dd>${n(I(p))}</dd></div>
+        <div><dt>Thinking effort</dt><dd>${w?.supported===!1?"Not configurable":n(I(w))}</dd></div>
+      </dl>
+    </div>`}).join("");return e?`<div class="provider-summary"><h3>Subagent models &amp; thinking effort</h3>${e}</div>`:""}function rt(t,e,s,d){const r=t.ui?.control??(t.type==="boolean"?t.nullable?"segmented":"switch":t.type==="enum"?"select":t.type==="number"||t.type==="integer"?"number":t.type==="stringList"?"list":t.type==="object"?"json":"text"),m=s?.supported===!1;if(r==="segmented"&&t.type==="boolean"){const o=t.ui?.labels??{},l=[...t.nullable?[{id:"null",label:o.inherit||"Default",active:e===null,disabled:d}]:[],{id:"false",label:o.off||"Off",active:e===!1,disabled:d||m},{id:"true",label:o.on||"On",active:e===!0,disabled:d||m}];return`<div class="segmented" role="radiogroup" aria-label="${n(t.title)}">${l.map(b=>`<button type="button" role="radio" aria-checked="${b.active}" data-key="${n(t.key)}:${b.id}"
+        data-setting-key="${n(t.key)}" data-setting-value="${b.id}" ${b.disabled?"disabled":""}>${n(b.label)}</button>`).join("")}</div>`}if(r==="switch"&&t.type==="boolean"){const o=!!e,l=t.ui?.labels??{};return`<button type="button" role="switch" class="speed setting-switch" aria-checked="${o}"
+      aria-label="${n(t.title)}" data-key="${n(t.key)}:switch" data-setting-key="${n(t.key)}"
+      data-setting-value="${String(!o)}" ${d||m?"disabled":""}>${n(o?l.on||"On":l.off||"Off")}<i aria-hidden="true"></i></button>`}if(r==="multi"&&Array.isArray(e))return`<div class="provider-options" role="group" aria-label="${n(t.title)}">${(t.options||[]).map(o=>{const l=typeof o=="string"?{value:o,label:o}:o,b=e.includes(l.value);return`<button type="button" aria-pressed="${b}" data-setting-toggle="${n(t.key)}"
+        data-key="${n(t.key)}:${n(l.value)}" data-provider="${n(l.value)}"
+        ${d||b&&e.length<=2?"disabled":""}>
+        <span aria-hidden="true">${b?"✓":"+"}</span>${n(l.label)}</button>`}).join("")}</div>`;const p=s?.options??t.options;if(r==="select"&&(t.type==="enum"||t.type==="string")&&p?.length){const o=p.map(l=>typeof l=="string"?{value:l,label:l}:l);return typeof e=="string"&&!o.some(l=>l.value===e)&&o.unshift({value:e,label:e+(s?.warning?" (unsupported)":" (saved)")}),`<select class="setting-select" aria-label="${n(t.title)}" data-setting-key="${n(t.key)}"
+      data-key="${n(t.key)}" ${d||m?"disabled":""}>
+      ${t.nullable?`<option value="" ${e===null?"selected":""}>${n(s?.inheritLabel||t.ui?.labels?.inherit||"Default")}</option>`:""}
+      ${o.map(l=>`<option value="${n(l.value)}" ${e===l.value?"selected":""}>${n(l.label)}</option>`).join("")}
+    </select>`}if(r==="select"&&m)return`<span class="small">${e?n(e)+" (unsupported)":"Not configurable"}</span>`;const w=r==="number"?"number":"text",R=r==="list"||r==="json",T=r==="list"&&Array.isArray(e)?e.join(`
+`):r==="json"?e==null?"":JSON.stringify(e,null,2):e==null?"":String(e),i=t.constraints??{};return`<div class="setting-editor">
+    ${R?`<textarea class="setting-input${r==="json"?" mono":""}" rows="4" data-setting-draft="${n(t.key)}"
+        data-setting-control="${r}" aria-label="${n(t.title)}" placeholder="${n(t.ui?.placeholder||"")}"
+        ${d||m?"disabled":""}>${n(T)}</textarea>`:`<input class="setting-input" type="${w}" value="${n(T)}" data-setting-draft="${n(t.key)}"
+        data-setting-control="${r}" aria-label="${n(t.title)}" placeholder="${n(t.ui?.placeholder||"")}"
+        ${i.min!=null?`min="${i.min}"`:""} ${i.max!=null?`max="${i.max}"`:""} ${i.step!=null?`step="${i.step}"`:""}
+        ${d||m?"disabled":""}>`}
+    <div class="row setting-editor-actions">
+      <button type="button" class="primary" data-setting-save="${n(t.key)}" ${d||m?"disabled":""}>Save</button>
+    </div>
+  </div>`}function at(t,e){const s=A("settings-dialog"),d=A("settings-close"),r=A("settings-refresh"),m=A("settings-sections"),p=A("settings-content"),w=A("settings-notice"),R=A("settings-path"),T=A("settings-reset-section");let i,$="",o=!1,l=!1,b=0;function H(c,u=!1){w.hidden=!c,w.textContent=c,w.classList.toggle("error",u)}function B(){if(r&&(r.disabled=l||o),!i){m.innerHTML="",p.innerHTML='<p class="small">Loading plugin settings…</p>',R.textContent="",T.disabled=!0;return}const c=i.sections??[];c.some(a=>a.id===$)||($=c[0]?.id??""),m.innerHTML=c.map(a=>{const C=i.fields.some(M=>M.section===a.id&&i.effective[M.key]?.customized);return`<button type="button" data-settings-section="${n(a.id)}"
+        aria-current="${a.id===$?"page":"false"}">
+        <span class="truncate">${n(a.title)}</span>${C?'<i class="dot info" aria-hidden="true"></i>':""}
+      </button>`}).join("");const u=c.find(a=>a.id===$),f=i.fields.filter(a=>a.section===$),g=l||o||!i.writable,v=[i.readError?`<div class="settings-banner error" role="alert">${n(i.readError)}</div>`:"",i.warning?`<div class="settings-banner warning" role="status">${n(i.warning)}</div>`:""].filter(Boolean).join(""),h=f.map(a=>{const C=P(i.values,a.key),M=i.effective[a.key],y=et(a.appliesTo),k=st(a,M),x=!!M?.customized;return`<div class="setting-row" data-field="${n(a.key)}">
+        <div class="setting-meta">
+          <div class="row setting-title-row">
+            <strong>${n(a.title)}</strong>
+            ${y?`<span class="tag">${n(y)}</span>`:""}
+            ${nt(a,M)}
+            ${x&&!g?`<button type="button" class="setting-reset" data-setting-reset="${n(a.key)}">Reset</button>`:""}
+          </div>
+          <p class="small">${n(a.description)}</p>
+          ${k?`<p class="small setting-status">${n(k)}</p>`:""}
+          ${a.hint?`<p class="small setting-hint">${n(a.hint)}</p>`:""}
+        </div>
+        <div class="setting-control">${rt(a,C,M,g)}</div>
+      </div>`}).join(""),S=document.activeElement,E=S&&p.contains?.(S)?S.dataset?.key:void 0;p.innerHTML=`${v}${u?`<div class="settings-section-head">
+      <h3>${n(u.title)}</h3><p class="small">${n(u.description)}</p></div>`:""}
+      ${$==="providers"?it(i):""}${h}`,E&&Array.from(p.querySelectorAll("[data-key]")).find(a=>a.dataset.key===E)?.focus?.({preventScroll:!0}),R.textContent=i.filePath,R.title=i.filePath;const N=f.some(a=>i.effective[a.key]?.customized);T.disabled=g||!N,T.hidden=!u}async function F(c=!1,u=!1){if(l||o)return;const f=b;l=!0,B(),c||H("");try{const g=await t({action:"read",...u&&{refresh:!0}});if(f!==b)return;i=g}catch(g){if(f!==b)return;const v=D(g);H(v.includes("Unknown tool")?"Restart the MCP server to enable plugin settings.":v.includes("Unknown method")?"An older AgentMux daemon is still running. Wait for active workers to finish or restart the daemon, then reopen settings.":v,!0)}finally{f===b&&(l=!1,B())}}async function j(c,u){if(o||l||!i?.writable)return;const f=b;o=!0,B();try{const g=await t({...c,token:i.token,expectedRevision:i.revision});if(f!==b)return;for(const[v]of G){const h=v+".model";if(i.effective[h]?.stored===g.effective[h]?.stored||c.action!=="update"&&c.key!==h)continue;const S=[];for(const E of[v+".effort",...v==="codex"?["codex.fastMode"]:[]])i.effective[E]?.stored!=null&&g.effective[E]?.stored===null&&S.push(E==="codex.fastMode"?"Fast mode":"Thinking effort");S.length&&(u+=" "+S.join(" and ")+" reset to default for this model.")}i=g,H(u),e()}catch(g){if(f!==b)return;const v=D(g);if(v.includes("REVISION_CONFLICT")){H("Settings changed elsewhere. Reloaded latest values.",!0),o=!1,await F(!0);return}H(v,!0)}finally{f===b&&(o=!1,B())}}function K(c,u){const f=u.value,g=f.trim();if(c.nullable&&!g)return null;if(c.type==="integer"||c.type==="number"){const v=Number(g);if(!g||!Number.isFinite(v))throw new Error(`Enter a valid number for ${c.title}.`);return v}if(c.type==="stringList")return f.split(`
+`).map(v=>v.trim()).filter(Boolean);if(c.type==="object")try{return JSON.parse(f)}catch{throw new Error(`Enter valid JSON for ${c.title}.`)}return f}function J(){++b,l=o=!1,s.open||s.showModal(),F()}r&&(r.onclick=()=>{F(!1,!0)}),d.onclick=()=>s.close(),s.onclose=()=>{s.open||(++b,l=o=!1)},T.onclick=()=>{$&&j({action:"reset",section:$},"Reset section to defaults.")};function V(c){const u=c.target.closest("[data-settings-section]");u?.dataset.settingsSection&&($=u.dataset.settingsSection,p.scrollTop=0,B())}return m.addEventListener("click",V),p.addEventListener("click",c=>{const u=c.target;if(u.closest("[data-settings-section]"))return V(c);const f=u.closest("[data-setting-toggle]");if(f&&!f.disabled&&i){const y=f.dataset.settingToggle,k=f.dataset.provider,x=P(i.values,y),L=x.includes(k)?x.filter(W=>W!==k):[...x,k];L.length>=2&&j({action:"update",patch:O(y,L)},"Combine workers saved.");return}const g=u.closest("[data-setting-reset]");if(g?.dataset.settingReset){const y=g.dataset.settingReset,k=i?.fields.find(x=>x.key===y);j({action:"reset",key:y},`${k?.title||y} reset to default.`);return}const v=u.closest("[data-setting-save]");if(v?.dataset.settingSave){const y=v.dataset.settingSave,k=i?.fields.find(L=>L.key===y),x=Array.from(p.querySelectorAll("[data-setting-draft]")).find(L=>L.dataset.settingDraft===y);if(!k||!x)return;try{const L=K(k,x);j({action:"update",patch:O(y,L)},`${k.title} saved.`)}catch(L){H(D(L),!0)}return}const h=u.closest("[data-setting-key][data-setting-value]");if(!h||h.disabled)return;const S=h.dataset.settingKey,E=h.dataset.settingValue,N=i?.fields.find(y=>y.key===S);if(!N)return;const a=E==="null"?null:E==="true"?!0:E==="false"?!1:E;if(i&&P(i.values,S)===a)return;const C=N.ui?.labels,M=a===null?C?.inherit||"Default":a===!0?C?.on||"Enabled":a===!1?C?.off||"Disabled":String(a);j({action:"update",patch:O(S,a)},`${N.title}: ${M}.`)}),p.addEventListener("change",c=>{const u=c.target.closest("select[data-setting-key]");if(!u||u.disabled)return;const f=u.dataset.settingKey,g=i?.fields.find(h=>h.key===f);if(!g)return;const v=g.nullable&&u.value===""?null:u.value;j({action:"update",patch:O(f,v)},`${g.title} saved.`)}),{open:J,refresh:()=>{s.open&&!o&&F(!0)}}}return tt(ot);})();
+// END SETTINGS SCRIPT
+let pluginSettings;
+$('open-settings').onclick = () => {
+  pluginSettings ??= muxSettings.settingsPanel(args => tool('settings', args), () => {});
+  pluginSettings.open();
+};
+
 let snapshot = { swarms: [], sessions: [] };
 let current = null;
 const drafts = new Map();
 const pending = new Set();
+
+function providerLabel(id) {
+  return id === 'codex' ? 'GPT · Codex' : id === 'antigravity' ? 'Gemini · Antigravity' : id === 'grok' ? 'Grok' : '';
+}
 
 function groupSessions(sessions, query) {
   const groups = new Map();
   const filter = query.trim().toLowerCase();
   for (const s of sessions) {
     const path = s.projectWorkspace || s.workspace || 'Other sessions';
-    const search = [path,s.title,s.name,s.threadId,s.swarmId,s.mode,s.status].join(' ').toLowerCase();
+    const search = [path,s.title,s.name,s.threadId,s.swarmId,providerLabel(s.provider),s.mode,s.status].join(' ').toLowerCase();
     if (!search.includes(filter)) continue;
     if (!groups.has(path)) groups.set(path, []);
     groups.get(path).push(s);
   }
   return groups;
+}
+
+// A link to one session can describe its team without granting access to the board.
+function visibleWorker(session) {
+  return Boolean(session.name && session.swarmId && snapshot.swarms.some(s => s.swarmId === session.swarmId));
 }
 
 function renderProjects() {
@@ -262,10 +569,10 @@ function renderProjects() {
     const section = el('section','sheet', el('div','project', el('h3','', path), el('small','', plural(sessions.length,'session'))));
     for (const s of sessions) {
       const title = el('strong','', s.title || s.name || s.threadId);
-      const info = [s.mode, when(s.updatedAt), s.threadId?.slice(0,8)].filter(Boolean).join(' · ');
+      const info = [providerLabel(s.provider), s.mode, when(s.updatedAt), s.threadId?.slice(0,8)].filter(Boolean).join(' · ');
       const task = el('div','', title, el('small','', info));
       if (s.error) task.append(el('small','bad', s.error));
-      if (s.swarmId) task.append(button('Open swarm →', 'link', () => selectSwarm(s.swarmId)));
+      if (visibleWorker(s)) task.append(button('Open swarm →', 'link', () => selectSwarm(s.swarmId)));
       section.append(el('div','session',task,badge(s.status),button('Inspect','',() => inspect(s))));
       count++;
     }
@@ -273,11 +580,22 @@ function renderProjects() {
   }
   $('count').textContent = plural(count,'session') + ' in ' + plural(groups.size,'project');
   $('groups').replaceChildren(...(rows.length ? rows : [el('p','blank',snapshot.sessions.length
-    ? 'No sessions match this filter.' : 'Start an Antigravity session from Codex with $mux:bot.')]));
+    ? 'No sessions match this filter.' : 'Start a session from Codex with $mux:bot.')]));
+}
+
+function routeChanged() {
+  window.scrollTo(0,0);
+  render();
+  refresh();
+}
+
+function navigate(route) {
+  if (app) { appRoute = route; routeChanged(); }
+  else location.hash = route;
 }
 
 function selectSwarm(id) {
-  location.hash = id ? 'swarm=' + encodeURIComponent(id) : 'swarms';
+  navigate(id ? 'swarm=' + encodeURIComponent(id) : 'swarms');
 }
 
 function renderSwarm(swarm) {
@@ -289,7 +607,7 @@ function renderSwarm(swarm) {
   $('roster').replaceChildren(...swarm.workers.map(worker => {
     const name = handle(worker.name);
     const open = button(name,'link', () => inspect({ ...worker, swarmId: swarm.swarmId }));
-    const meta = el('div','row spread',el('small','',[worker.role,worker.mode].filter(Boolean).join(' · ')));
+    const meta = el('div','row spread',el('small','',[providerLabel(worker.provider),worker.role,worker.mode].filter(Boolean).join(' · ')));
     const row = el('div','worker', el('div','row spread',open,badge(worker.status)),meta);
     if (swarm.status !== 'closed') meta.append(button('Mention','mention', () => {
       if ($('draft').disabled) return;
@@ -371,7 +689,7 @@ async function readBoard(board) {
 }
 
 function render() {
-  const hash = location.hash.slice(1);
+  const hash = app ? appRoute : location.hash.slice(1);
   const requested = new URLSearchParams(hash).get('swarm');
   const swarms = hash === 'swarms' || requested !== null;
   active('show-projects',!swarms);
@@ -448,7 +766,7 @@ const tabs = document.querySelectorAll('[data-view]');
 function inspect(item) {
   selected = item;
   $('title').textContent = item.title || handle(item.name);
-  $('identity').textContent = [item.threadId,item.mode].filter(Boolean).join(' · ');
+  $('identity').textContent = [providerLabel(item.provider),item.threadId,item.mode].filter(Boolean).join(' · ');
   $('checkout').textContent = item.workspace;
   $('inspector').showModal();
   loadDetails('result');
@@ -457,7 +775,7 @@ function inspect(item) {
 async function loadDetails(view, cursor) {
   const requestId = ++detailsRequest;
   const { threadId, swarmId, name } = selected;
-  const worker = Boolean(swarmId && name);
+  const worker = visibleWorker(selected);
   for (const tab of tabs) {
     tab.hidden = (['diff','logs'].includes(tab.dataset.view) && !worker) || (tab.dataset.view === 'history' && !threadId);
     tab.setAttribute('aria-pressed',String(tab.dataset.view === view));
@@ -465,7 +783,7 @@ async function loadDetails(view, cursor) {
   const panel = $('details');
   if (!cursor) panel.textContent = 'Loading…';
   try {
-    const data = view === 'history' ? await tool('session_history',{threadId,cursor})
+    const data = view === 'history' ? await tool('session_history',cursor ? {threadId,cursor} : {threadId})
       : worker ? await tool('worker_result',{swarmId,name,includeDiff:view === 'diff',logTailLines:view === 'logs' ? 40 : 0})
       : await tool('session_result',{threadId});
     if (requestId !== detailsRequest) return;
@@ -500,8 +818,20 @@ async function loadDetails(view, cursor) {
   }
 }
 
-let refreshing = false, refreshSoon = false, previous = '';
+let refreshing = false, refreshSoon = false, previous = '', polling;
+function connectionError(error) {
+  $('failure').textContent = error.message;
+  $('live').replaceChildren(badge('Offline'));
+  $('refresh').disabled = false;
+}
+
+function beginPolling() {
+  if (polling == null) polling = setInterval(() => { if (!document.hidden && !refreshing) refresh(); }, 2500);
+  refresh();
+}
+
 async function refresh() {
+  if (app && !app.ready) return;
   if (refreshing) { refreshSoon = true; return; }
   refreshing = true;
   $('refresh').disabled = true;
@@ -513,32 +843,30 @@ async function refresh() {
     if (current) await readBoard(current);
     $('failure').textContent = '';
     $('live').replaceChildren(badge('Live'));
-  } catch (e) {
-    $('failure').textContent = e.message;
-    $('live').replaceChildren(badge('Offline'));
-  } finally {
+  } catch (e) { connectionError(e); }
+  finally {
     refreshing = false;
     $('refresh').disabled = false;
     if (refreshSoon) { refreshSoon = false; refresh(); }
   }
 }
 
-$('show-projects').onclick = () => { location.hash = 'projects'; };
+$('show-projects').onclick = () => navigate('projects');
 $('show-swarms').onclick = () => selectSwarm();
 $('picker').onchange = event => selectSwarm(event.target.value);
 $('search').oninput = renderProjects;
 $('draft').oninput = saveDraft;
 $('messages').onclick = () => setGraph(false);
 $('graph').onclick = () => setGraph(true);
-$('refresh').onclick = refresh;
+$('refresh').onclick = () => app && !app.ready ? app.connect() : refresh();
 $('close').onclick = () => $('inspector').close();
 $('inspector').onclose = () => { ++detailsRequest; $('details').replaceChildren(); };
 for (const tab of tabs) tab.onclick = () => loadDetails(tab.dataset.view);
 $('reload').onclick = () => loadDetails(document.querySelector('[data-view][aria-pressed=true]').dataset.view);
-window.onhashchange = () => { render(); refresh(); };
+if (!app) window.onhashchange = routeChanged;
 document.onvisibilitychange = () => { if (!document.hidden) refresh(); };
-setInterval(() => { if (!document.hidden && !refreshing) refresh(); }, 2500);
-refresh();
+if (app) app.connect();
+else beginPolling();
 </script>
 </body>
 </html>

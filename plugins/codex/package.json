@@ -1,7 +1,7 @@
 {
   "name": "agent-mux-codex",
-  "version": "0.1.0",
-  "description": "Codex plugin for coordinating Antigravity workers over agy ACP.",
+  "version": "0.2.0",
+  "description": "Coordinate GPT, Gemini and Grok workers from Codex with per-task settings, parallel swarms, independent reviews and two- or three-way Combine.",
   "type": "module",
   "license": "MIT",
   "engines": { "node": ">=20.0.0" },

@@ -23,7 +23,7 @@ export type SettingField = {
   options?: (string | SettingOption)[];
   constraints?: { min?: number; max?: number; step?: number; minLength?: number; maxLength?: number; maxItems?: number };
   ui?: {
-    control?: 'segmented' | 'switch' | 'select' | 'text' | 'number' | 'list' | 'json';
+    control?: 'segmented' | 'switch' | 'multi' | 'select' | 'text' | 'number' | 'list' | 'json';
     labels?: { inherit?: string; on?: string; off?: string };
     unit?: string;
     placeholder?: string;
@@ -34,8 +34,16 @@ export type SettingEffective = {
   stored: unknown;
   customized?: boolean;
   value?: unknown;
+  valueLabel?: string;
   source?: string;
   inherited?: unknown;
+  inheritedLabel?: string;
+  inheritLabel?: string;
+  options?: (string | SettingOption)[];
+  strictOptions?: boolean;
+  warning?: string;
+  providerStatus?: string;
+  providerError?: string;
   supported?: boolean;
   model?: string;
   disabledReason?: string;
@@ -93,12 +101,30 @@ function scopeLabel(scope?: string) {
   return '';
 }
 
+const providers = [
+  ['codex', 'GPT · Codex'],
+  ['antigravity', 'Gemini · Antigravity'],
+  ['grok', 'Grok'],
+];
+const sourceNames: Record<string, string> = { codex: 'Codex', antigravity: 'Antigravity', grok: 'Grok', env: 'Env' };
+const isProviderField = (field: SettingField) => field.key.endsWith('.model') || field.key.endsWith('.effort');
+const displayValue = (info?: SettingEffective) => info?.valueLabel || info?.value || 'CLI default';
+
 function statusPill(field: SettingField, info?: SettingEffective) {
   if (!info) return '';
+  if (info.warning) return `<span class="tag warning" title="${html(info.warning)}">Check override</span>`;
   if (info.supported === false) {
-    return `<span class="tag warning" title="${html(info.disabledReason || 'Unavailable')}">Unavailable</span>`;
+    const status = isProviderField(field) ? 'Not configurable' : 'Unavailable';
+    return `<span class="tag warning" title="${html(info.disabledReason || status)}">${status}</span>`;
   }
   if (info.customized) return '<span class="tag info">Saved override</span>';
+  if (isProviderField(field)) {
+    if (info.providerStatus === 'unavailable' && info.value == null) {
+      return `<span class="tag warning" title="${html(info.providerError)}">Unavailable</span>`;
+    }
+    const source = sourceNames[info.source || ''] || 'Default';
+    return `<span class="tag">${html(source)} · ${html(displayValue(info))}</span>`;
+  }
   if (field.type === 'boolean' && info.source === 'codex' && typeof info.inherited === 'boolean') {
     const labels = field.ui?.labels;
     const inherited = info.inherited ? (labels?.on || 'Enabled') : (labels?.off || 'Disabled');
@@ -110,6 +136,14 @@ function statusPill(field: SettingField, info?: SettingEffective) {
 
 function effectiveSummary(field: SettingField, info?: SettingEffective) {
   if (!info) return '';
+  if (isProviderField(field)) {
+    const value = displayValue(info);
+    const source = info.source === 'env' ? 'the environment' : info.source === 'default' ? 'the plugin defaults'
+      : 'your ' + (sourceNames[info.source || ''] || 'CLI') + ' configuration';
+    const detail = info.warning || info.disabledReason ||
+      (info.customized ? `New sessions use ${value}.` : `Inheriting ${value} from ${source}.`);
+    return info.providerError ? detail + ' ' + info.providerError : detail;
+  }
   if (info.disabledReason) return info.disabledReason;
   if (field.type === 'boolean' && field.nullable && info.stored === null) {
     const labels = field.ui?.labels;
@@ -120,6 +154,33 @@ function effectiveSummary(field: SettingField, info?: SettingEffective) {
     return 'Inheriting your local Codex configuration.';
   }
   return '';
+}
+
+function providerSummary(state: SettingsSnapshot) {
+  const cards = providers.map(([id, name]) => {
+    const modelField = state.fields.find(f => f.key === id + '.model');
+    const effortField = state.fields.find(f => f.key === id + '.effort');
+    if (!modelField || !effortField) return '';
+    const model = state.effective[modelField.key];
+    const effort = state.effective[effortField.key];
+    const warning = model?.warning || effort?.warning;
+    const source = model?.source === 'env' || effort?.source === 'env' ? 'Env' : sourceNames[model?.source || ''] || 'Plugin';
+    const badge = warning ? 'Check override' : model?.customized || effort?.customized ? 'Saved override'
+      : model?.providerStatus === 'unavailable' && model.value == null ? 'Unavailable' : source + ' default';
+    const tone = badge === 'Saved override' ? ' info' : badge === 'Check override' || badge === 'Unavailable' ? ' warning' : '';
+    return `<div class="provider-card">
+      <div class="provider-summary-head">
+        <strong>${html(name)}</strong>
+        <span class="tag${tone}" title="${html(warning || model?.providerError || badge)}">${html(badge)}</span>
+        <button type="button" data-settings-section="${id}" aria-label="Configure ${html(name)}">Configure</button>
+      </div>
+      <dl class="provider-card-values">
+        <div><dt>Model</dt><dd>${html(displayValue(model))}</dd></div>
+        <div><dt>Thinking effort</dt><dd>${effort?.supported === false ? 'Not configurable' : html(displayValue(effort))}</dd></div>
+      </dl>
+    </div>`;
+  }).join('');
+  return cards ? `<div class="provider-summary"><h3>Subagent models &amp; thinking effort</h3>${cards}</div>` : '';
 }
 
 function renderControl(field: SettingField, value: unknown, info: SettingEffective | undefined, locked: boolean) {
@@ -156,16 +217,34 @@ function renderControl(field: SettingField, value: unknown, info: SettingEffecti
       data-setting-value="${String(!checked)}" ${locked || unsupported ? 'disabled' : ''}>${html(checked ? (labels.on || 'On') : (labels.off || 'Off'))}<i aria-hidden="true"></i></button>`;
   }
 
-  if (control === 'select' && field.type === 'enum') {
-    const options = (field.options ?? []).map(opt =>
+  if (control === 'multi' && Array.isArray(value)) {
+    return `<div class="provider-options" role="group" aria-label="${html(field.title)}">${(field.options || []).map(option => {
+      const opt = typeof option === 'string' ? { value: option, label: option } : option;
+      const selected = value.includes(opt.value);
+      return `<button type="button" aria-pressed="${selected}" data-setting-toggle="${html(field.key)}"
+        data-key="${html(field.key)}:${html(opt.value)}" data-provider="${html(opt.value)}"
+        ${locked || (selected && value.length <= 2) ? 'disabled' : ''}>
+        <span aria-hidden="true">${selected ? '✓' : '+'}</span>${html(opt.label)}</button>`;
+    }).join('')}</div>`;
+  }
+
+  const rawOptions = info?.options ?? field.options;
+  if (control === 'select' && (field.type === 'enum' || field.type === 'string') && rawOptions?.length) {
+    const options = rawOptions.map(opt =>
       typeof opt === 'string' ? { value: opt, label: opt } : opt);
+    if (typeof value === 'string' && !options.some(opt => opt.value === value)) {
+      options.unshift({ value, label: value + (info?.warning ? ' (unsupported)' : ' (saved)') });
+    }
     return `<select class="setting-select" aria-label="${html(field.title)}" data-setting-key="${html(field.key)}"
-      ${locked || unsupported ? 'disabled' : ''}>
-      ${field.nullable ? `<option value="" ${value === null ? 'selected' : ''}>${html(field.ui?.labels?.inherit || 'Default')}</option>` : ''}
+      data-key="${html(field.key)}" ${locked || unsupported ? 'disabled' : ''}>
+      ${field.nullable ? `<option value="" ${value === null ? 'selected' : ''}>${html(info?.inheritLabel || field.ui?.labels?.inherit || 'Default')}</option>` : ''}
       ${options.map(opt => `<option value="${html(opt.value)}" ${value === opt.value ? 'selected' : ''}>${html(opt.label)}</option>`).join('')}
     </select>`;
   }
 
+  if (control === 'select' && unsupported) {
+    return `<span class="small">${value ? html(value) + ' (unsupported)' : 'Not configurable'}</span>`;
+  }
   const inputType = control === 'number' ? 'number' : 'text';
   const multiline = control === 'list' || control === 'json';
   const formatted = control === 'list' && Array.isArray(value) ? value.join('\n')
@@ -191,6 +270,7 @@ function renderControl(field: SettingField, value: unknown, info: SettingEffecti
 export function settingsPanel(request: Request, onChanged: () => void) {
   const dialog = get<HTMLDialogElement>('settings-dialog');
   const close = get<HTMLButtonElement>('settings-close');
+  const refresh = get<HTMLButtonElement>('settings-refresh');
   const sectionsNav = get('settings-sections');
   const content = get('settings-content');
   const notice = get('settings-notice');
@@ -200,6 +280,7 @@ export function settingsPanel(request: Request, onChanged: () => void) {
   let state: SettingsSnapshot | undefined;
   let activeSection = '';
   let saving = false;
+  let loading = false;
   let epoch = 0;
 
   function report(text: string, error = false) {
@@ -209,6 +290,7 @@ export function settingsPanel(request: Request, onChanged: () => void) {
   }
 
   function render() {
+    if (refresh) refresh.disabled = loading || saving;
     if (!state) {
       sectionsNav.innerHTML = '';
       content.innerHTML = '<p class="small">Loading plugin settings…</p>';
@@ -228,7 +310,7 @@ export function settingsPanel(request: Request, onChanged: () => void) {
 
     const section = sections.find(s => s.id === activeSection);
     const fields = state.fields.filter(f => f.section === activeSection);
-    const locked = saving || !state.writable;
+    const locked = loading || saving || !state.writable;
     const banners = [
       state.readError ? `<div class="settings-banner error" role="alert">${html(state.readError)}</div>` : '',
       state.warning ? `<div class="settings-banner warning" role="status">${html(state.warning)}</div>` : '',
@@ -259,7 +341,8 @@ export function settingsPanel(request: Request, onChanged: () => void) {
     const active = document.activeElement as HTMLElement | null;
     const focusKey = active && content.contains?.(active) ? active.dataset?.key : undefined;
     content.innerHTML = `${banners}${section ? `<div class="settings-section-head">
-      <h3>${html(section.title)}</h3><p class="small">${html(section.description)}</p></div>` : ''}${rows}`;
+      <h3>${html(section.title)}</h3><p class="small">${html(section.description)}</p></div>` : ''}
+      ${activeSection === 'providers' ? providerSummary(state) : ''}${rows}`;
     if (focusKey) Array.from(content.querySelectorAll<HTMLElement>('[data-key]'))
       .find(item => item.dataset.key === focusKey)?.focus?.({ preventScroll: true });
     pathNode.textContent = state.filePath;
@@ -269,14 +352,16 @@ export function settingsPanel(request: Request, onChanged: () => void) {
     resetSectionButton.hidden = !section;
   }
 
-  async function load(preserveNotice = false) {
+  async function load(preserveNotice = false, force = false) {
+    if (loading || saving) return;
     const generation = epoch;
+    loading = true;
+    render();
     if (!preserveNotice) report('');
     try {
-      const next = await request({ action: 'read' });
+      const next = await request({ action: 'read', ...(force && { refresh: true }) });
       if (generation !== epoch) return;
       state = next;
-      render();
     } catch (error) {
       if (generation !== epoch) return;
       const msg = errorText(error);
@@ -285,12 +370,16 @@ export function settingsPanel(request: Request, onChanged: () => void) {
         : msg.includes('Unknown method')
           ? 'An older AgentMux daemon is still running. Wait for active workers to finish or restart the daemon, then reopen settings.'
           : msg, true);
-      render();
+    } finally {
+      if (generation === epoch) {
+        loading = false;
+        render();
+      }
     }
   }
 
   async function mutate(args: Record<string, unknown>, feedback: string) {
-    if (saving || !state?.writable) return;
+    if (saving || loading || !state?.writable) return;
     const generation = epoch;
     saving = true;
     render();
@@ -301,6 +390,18 @@ export function settingsPanel(request: Request, onChanged: () => void) {
         expectedRevision: state.revision,
       });
       if (generation !== epoch) return;
+      for (const [id] of providers) {
+        const model = id + '.model';
+        if (state.effective[model]?.stored === next.effective[model]?.stored ||
+            (args.action !== 'update' && args.key !== model)) continue;
+        const resets = [];
+        for (const key of [id + '.effort', ...(id === 'codex' ? ['codex.fastMode'] : [])]) {
+          if (state.effective[key]?.stored != null && next.effective[key]?.stored === null) {
+            resets.push(key === 'codex.fastMode' ? 'Fast mode' : 'Thinking effort');
+          }
+        }
+        if (resets.length) feedback += ' ' + resets.join(' and ') + ' reset to default for this model.';
+      }
       state = next;
       report(feedback);
       onChanged();
@@ -346,32 +447,45 @@ export function settingsPanel(request: Request, onChanged: () => void) {
 
   function open() {
     ++epoch;
-    saving = false;
-    report('');
+    loading = saving = false;
     if (!dialog.open) dialog.showModal();
-    render();
     void load();
   }
 
+  if (refresh) refresh.onclick = () => { void load(false, true); };
   close.onclick = () => dialog.close();
   dialog.onclose = () => {
+    if (dialog.open) return;
     ++epoch;
-    saving = false;
+    loading = saving = false;
   };
   resetSectionButton.onclick = () => {
     if (!activeSection) return;
     void mutate({ action: 'reset', section: activeSection }, 'Reset section to defaults.');
   };
 
-  sectionsNav.addEventListener('click', event => {
+  function selectSection(event: Event) {
     const btn = (event.target as Element).closest<HTMLButtonElement>('[data-settings-section]');
     if (!btn?.dataset.settingsSection) return;
     activeSection = btn.dataset.settingsSection;
+    content.scrollTop = 0;
     render();
-  });
+  }
+
+  sectionsNav.addEventListener('click', selectSection);
 
   content.addEventListener('click', event => {
     const target = event.target as Element;
+    if (target.closest('[data-settings-section]')) return selectSection(event);
+    const toggle = target.closest<HTMLButtonElement>('[data-setting-toggle]');
+    if (toggle && !toggle.disabled && state) {
+      const key = toggle.dataset.settingToggle!;
+      const value = toggle.dataset.provider!;
+      const current = getAtPath(state.values, key) as string[];
+      const next = current.includes(value) ? current.filter(p => p !== value) : [...current, value];
+      if (next.length >= 2) void mutate({ action: 'update', patch: patchForKey(key, next) }, 'Combine workers saved.');
+      return;
+    }
     const resetBtn = target.closest<HTMLButtonElement>('[data-setting-reset]');
     if (resetBtn?.dataset.settingReset) {
       const key = resetBtn.dataset.settingReset;

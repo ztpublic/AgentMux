@@ -17,6 +17,9 @@ const list = { type: 'array', items: string };
 const choice = (...values) => ({ type: 'string', enum: values });
 const dashboardView = choice('projects', 'swarms');
 const effort = choice(...getConfig().allowedEfforts);
+const provider = { ...choice('codex', 'antigravity', 'grok'), description: 'GPT, Gemini or Grok. Omit to use the workflow default.' };
+const providers = { type: 'array', items: provider, minItems: 2, maxItems: 3, uniqueItems: true };
+const workflow = { ...choice('delegate', 'swarm'), description: 'Use delegate for focused delegation. Defaults to swarm.' };
 const mode = choice('readonly', 'worktree', 'shared');
 const workspace = { ...string, description: 'Absolute path to the workspace.' };
 const hostConversationId = { ...string, description: 'Root Antigravity conversation ID for scoped hooks.' };
@@ -35,7 +38,7 @@ const assignment = { role: string, owns: list, mustNotTouch: list, doneCriteria:
 const followUp = { ...session, message: string, expectedTurnId: string, requestId: { ...string, description: 'Stable UUID for retries.' },
   autoResume: { ...flag, default: true } };
 const worktree = { action: choice('diff', 'merge', 'cleanup'), strategy: choice('squash', 'merge', 'cherry-pick') };
-const sessionStart = { ...assignment, hostConversationId, message: string, title: string, name, model: string, mode, effort, swarmId };
+const sessionStart = { ...assignment, provider, hostConversationId, message: string, title: string, name, model: string, mode, effort, swarmId };
 
 const appOnly = { ui: { visibility: ['app'] } };
 const dashboard = {
@@ -110,14 +113,14 @@ export const TOOLS = [
     { ...question, answers: list }, [...questionKeys, 'answers']),
   tool('worker_spawn', 'workerSpawn', 'Launch a named Swarm worker with a scoped brief. Supply swarmId or a workspace to start a swarm. Use session_create for independent Bot work.', {
     ...worker, ...assignment, brief: string,
-    effort, mode, workspace, hostConversationId, forkFrom: string, model: string,
+    provider, workflow, effort, mode, workspace, hostConversationId, forkFrom: string, model: string,
   }, ['name', 'brief']),
   tool('worker_wait', 'workerWait', 'Wait for worker progress, completion, blockers or board updates. Pass the last board sequence to resume.', {
     swarmId, workers: list, waitFor: choice('any', 'all'),
     timeoutSeconds: { ...count, default: 120, maximum: 300 }, boardSince: count,
   }, ['swarmId']),
-  tool('worker_steer', 'workerSteer', 'Send guidance mid-turn or resume a waiting worker.', steer, ['swarmId', 'name', 'message']),
-  tool('worker_fork', 'workerFork', 'Fork a worker thread with a new brief, e.g. for read-only verification.',
+  tool('worker_steer', 'workerSteer', 'Resume a waiting worker. Only Codex supports live steering. For a busy ACP worker wait or interrupt first.', steer, ['swarmId', 'name', 'message']),
+  tool('worker_fork', 'workerFork', 'Fork a Codex worker with a new brief. Start a fresh verifier for Grok or Gemini.',
     { swarmId, sourceWorker: string, newName: string, role: string, brief: string, effort, mode },
     ['swarmId', 'sourceWorker', 'newName', 'brief']),
   tool('worker_result', 'workerResult', 'Read a worker handoff, changed files and optional patch or log tail.',
@@ -133,22 +136,22 @@ export const TOOLS = [
   tool('swarm_status', 'swarmStatus', 'List swarms, inspect one or close it to release the conversation.',
     { swarmId, hostConversationId, close: flag }),
   tool('code_review', 'codeReview', 'Run an independent read-only adversarial code review of the requested changes.', {
-    workspace, target: choice('uncommitted', 'baseBranch', 'commit', 'custom'),
-    baseBranch: string, commit: string, customPrompt: string, effort,
+    workspace, provider, target: choice('uncommitted', 'baseBranch', 'commit', 'custom'),
+    baseBranch: string, commit: string, customPrompt: string, effort, model: string,
     timeoutSeconds: { ...count, default: 240, maximum: 300 }, swarmId, hostConversationId,
   }, ['workspace']),
-  tool('combine_start', 'combineStart', 'Launch Codex on a task and get workerPrompt for one fresh Antigravity subagent. Pass the current root conversation ID.',
-    { workspace, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId },
+  tool('combine_start', 'combineStart', 'Start selected Combine workers. Only launch a native subagent if workerPrompt is returned. Pass the current root conversation ID.',
+    { workspace, providers, task: string, title: string, mode: choice('worktree', 'readonly'), effort, model: string, hostConversationId },
     ['workspace', 'task', 'hostConversationId']),
   tool('combine_claim_worktree', 'combineClaimWorktree', 'Native worker only. Get the isolated checkout pinned to the same commit.',
     { combineId, token: combineToken }, ['combineId', 'token']),
   tool('combine_submit', 'combineSubmit', 'Submit the native worker report or record a confirmed failure.',
     { combineId, token: combineToken, workspacePath: string, status: choice('completed', 'failed'),
       summary: string, approach: string, verification: string, filesChanged: list, caveats: string, error: string }, ['combineId', 'token']),
-  tool('combine_wait', 'combineWait', 'Block in the foreground until both workers finish. Returns both named results together. Read every nextPage with the same combineId before combining.',
+  tool('combine_wait', 'combineWait', 'Block in the foreground until all selected workers finish. Returns named results together. Read every nextPage with the same combineId before combining.',
     { combineId, page: { ...count, minimum: 1 }, maxDiffBytes: { ...count, maximum: 200000 } }, ['combineId']),
   tool('combine_land', 'combineLand', 'Apply one reviewed checkout as a base. Squash stages changes without committing.',
-    { combineId, provider: choice('codex', 'antigravity'), strategy: worktree.strategy }, ['combineId', 'provider']),
+    { combineId, provider, strategy: worktree.strategy }, ['combineId', 'provider']),
   tool('combine_cleanup', 'combineCleanup', 'Remove Combine checkouts. Stop the native subagent before cancelling an active Combine run.',
     { combineId, cancel: flag }, ['combineId']),
   tool('open_board', 'uiSnapshot', 'Open the live AgentMux dashboard. Pass your root hostConversationId for this bot. Omit both IDs for the global dashboard.',
@@ -166,7 +169,7 @@ export const TOOLS = [
       expectedTurnId: string, fast: flag, action: choice('history', 'send', 'steer', 'interrupt', 'question', 'answer', 'speed', 'defaultSpeed') },
     ['token', 'action'], appOnly),
   tool('ui_settings', 'uiSettings', 'Read, update, or reset persistent plugin settings.', {
-    action: choice('read', 'update', 'reset'), token: string, expectedRevision: string,
+    action: choice('read', 'update', 'reset'), token: string, expectedRevision: string, refresh: flag,
     patch: { type: 'object' }, key: string, section: string,
   }, ['action'], appOnly),
   tool('ui_worker_detail', 'uiWorkerDetail', 'Load handoff, logs, events and diff.',
@@ -253,7 +256,7 @@ function summary(method, args, data) {
     `@${w.name} ${w.status === 'waiting' && w.handoff?.status ? w.handoff.status : w.status}`).join(' · ');
   const w = data.worker ?? data;
   const workerName = data.workerName ?? w.name ?? args.name ?? args.newName;
-  const label = [swarm.title && clip(swarm.title, 120), id, workerName && '@' + workerName, w.status, w.mode].filter(Boolean).join(' · ');
+  const label = [swarm.title && clip(swarm.title, 120), id, workerName && '@' + workerName, w.provider, w.status, w.mode].filter(Boolean).join(' · ');
   const lines = [label];
   if (data.dispatchPolicy) lines.push(data.dispatchPolicy);
   if (method === 'uiSnapshot') {

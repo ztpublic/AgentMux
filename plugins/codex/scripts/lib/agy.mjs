@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
-import { accessSync, constants, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { accessSync, constants } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
+import { withAcp } from './acp-client.mjs';
+import { agyEffort, agyFamily, defaultAgyEffort, thoughtLevel } from './provider-catalog.mjs';
 
 function executable() {
-  if (process.env.AGENT_MUX_BIN) return process.env.AGENT_MUX_BIN;
+  const bin = process.env.AGENT_MUX_AGY_BIN || process.env.AGENT_MUX_BIN;
+  if (bin) return bin;
   // Codex Desktop may start without the user's interactive shell PATH.
   for (const dir of [...(process.env.PATH ?? '').split(path.delimiter), path.join(homedir(), '.local/bin')]) {
     if (!path.isAbsolute(dir)) continue;
@@ -39,90 +41,19 @@ function permission(params, sessionId, boardEnabled, emit) {
   return { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } };
 }
 
-// Each process serves exactly one transaction. No worker can inherit another
-// worker's MCP bindings, permission mode, cwd, unconsumed output or cancellation.
-async function withAgy({ workspace, signal, mode = 'readonly', onEvent = () => {} }, operation) {
-  signal?.throwIfAborted();
-  if (!path.isAbsolute(workspace)) throw new Error('Expected an absolute Antigravity workspace.');
-  const cwd = realpathSync(workspace);
-  const child = launch(cwd, mode);
-  const exited = new Promise(resolve => child.once('close', resolve));
-  const client = { cwd, call, onUpdate() {} };
-  let seq = 0, pending, failure, diagnostics = '';
+function withAgy(options, operation) {
+  return withAcp({ ...options, launch, permission, label: 'agy' }, operation);
+}
 
-  function send(frame) {
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\n');
-  }
-
-  // ACP client requests are sequential. Agent requests (including approvals)
-  // use an independent ID space and must still be answered while prompting.
-  function call(method, params) {
-    signal?.throwIfAborted();
-    if (failure) throw failure;
-    const id = ++seq;
-    return new Promise((resolve, reject) => {
-      const timer = method === 'session/prompt' ? null :
-        setTimeout(() => fail(new Error('agy timed out on ' + method)), 45_000);
-      pending = { id, resolve, reject, timer, method };
-      send({ method, params, id });
-    });
-  }
-
-  function fail(error) {
-    failure ??= error;
-    clearTimeout(pending?.timer);
-    pending?.reject(failure);
-    pending = null;
-  }
-
-  function abort() {
-    if (pending?.method === 'session/prompt' && child.stdin.writable) {
-      send({ method: 'session/cancel', params: { sessionId: client.sessionId } });
+export async function inspectCatalog({ workspace = tmpdir(), signal } = {}) {
+  return withAgy({ workspace, signal, mode: 'readonly' }, async ({ cwd, call }, init) => {
+    const session = await call('session/new', { cwd, mcpServers: [] });
+    if (!signal?.aborted && init?.agentCapabilities?.sessionCapabilities?.close) {
+      try { await call('session/close', { sessionId: session.sessionId }); } catch { signal?.throwIfAborted(); }
     }
-    fail(signal.reason);
-  }
-
-  child.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-1000); });
-  for (const stream of [child, child.stdin, child.stdout, child.stderr]) stream.on('error', fail);
-  child.once('close', (code, reason) => fail(new Error(`agy acp exited (${reason ?? code}). ${diagnostics.trim()}`)));
-  createInterface({ input: child.stdout, crlfDelay: Infinity }).on('error', fail).on('line', line => {
-    if (!line.trim() || failure) return;
-    try {
-      const { id, method, params, error, result } = JSON.parse(line);
-      if (method && id != null) {
-        if (method === 'session/request_permission') {
-          send({ id, result: permission(params, client.sessionId, client.boardEnabled, event => {
-            if (event.status === 'denied') client.denied = event.name;
-            onEvent(event);
-          }) });
-        } else send({ id, error: { code: -32601, message: 'Unsupported ACP client request' } });
-      } else if (method === 'session/update' && client.sessionId && params.sessionId === client.sessionId) {
-        client.onUpdate(params.update);
-      } else if (pending && pending.id === id && !method) {
-        clearTimeout(pending.timer);
-        if (error) pending.reject(new Error(`agy ${pending.method}: ${error.message}`));
-        else pending.resolve(result);
-        pending = null;
-      }
-    } catch (error) { fail(error); }
+    signal?.throwIfAborted();
+    return session;
   });
-
-  signal?.addEventListener('abort', abort, { once: true });
-  try {
-    const init = await call('initialize', {
-      protocolVersion: 1, clientInfo: { name: 'agent-mux', version: '0.1.0' }, clientCapabilities: {},
-    });
-    if (init?.protocolVersion !== 1) throw new Error('Expected agy ACP protocol version 1.');
-    return await operation(client);
-  } finally {
-    signal?.removeEventListener('abort', abort);
-    child.stdin.end();
-    const term = setTimeout(() => child.kill('SIGTERM'), 1000);
-    const kill = setTimeout(() => child.kill('SIGKILL'), 3000);
-    await exited;
-    clearTimeout(term);
-    clearTimeout(kill);
-  }
 }
 
 function chooseModel({ models, configOptions }, requested, effort) {
@@ -130,11 +61,12 @@ function chooseModel({ models, configOptions }, requested, effort) {
   if (!requested && !effort) return current;
   const available = models?.availableModels?.map(m => m.modelId) ?? [];
   const selected = requested || current;
-  const family = selected?.replace(/-(none|low|medium|high|xhigh|max)$/, '');
-  if (requested && !available.includes(requested) && !available.some(id => id.startsWith(requested + '-'))) {
+  const family = agyFamily(selected);
+  const levels = available.filter(id => agyFamily(id) === family).map(agyEffort).filter(Boolean);
+  if (requested && !available.includes(requested) && (requested !== family || !levels.length)) {
     throw new Error(`Unknown agy model "${requested}". Check agy models.`);
   }
-  const level = effort || configOptions?.find(o => o.category === 'thought_level')?.currentValue;
+  const level = effort || defaultAgyEffort(levels, thoughtLevel(configOptions) ?? agyEffort(current));
   const target = !effort && available.includes(selected) ? selected : family + '-' + level;
   if (!available.includes(target)) throw new Error(`Unsupported agy model/effort "${target}". Check agy models.`);
   return target;
@@ -147,7 +79,7 @@ function usage({ inputTokens, outputTokens, totalTokens }) {
 export async function runAgent(options) {
   const {
     message, mode = 'readonly', threadId, forkFrom, onThreadId, onEvent = () => {}, mcpServers = [],
-    model = process.env.AGENT_MUX_MODEL, effort = process.env.AGENT_MUX_DEFAULT_EFFORT,
+    model = process.env.AGENT_MUX_AGY_MODEL || process.env.AGENT_MUX_MODEL, effort = process.env.AGENT_MUX_AGY_EFFORT || process.env.AGENT_MUX_DEFAULT_EFFORT,
   } = options;
   if (!['readonly', 'workspace', 'shared', 'worktree'].includes(mode)) throw new Error('Unknown agy mode.');
   if (!message?.trim()) throw new Error('A non-empty Antigravity prompt is required.');
@@ -191,7 +123,13 @@ export async function runAgent(options) {
     if (result?.stopReason !== 'end_turn') throw new Error(`agy stopped: ${result?.stopReason ?? 'unknown'}`);
     if (client.denied && !text.trim() && !reported) throw new Error('Antigravity permission denied for ' + client.denied + '. Inspect progress before sending a follow-up.');
     if (!text.trim() && !reported) throw new Error('agy returned no reply.' + (failedTool ? ' Failed tool: ' + failedTool : ''));
-    return { threadId: sessionId, text, model: selected, usage: result.usage && usage(result.usage) };
+    // The session's initial thought level belongs to the original model only.
+    const hasVariants = session.models?.availableModels?.some(({ modelId }) =>
+      agyFamily(modelId) === selected && agyEffort(modelId));
+    const level = agyEffort(selected) ?? (selected === session.models?.currentModelId && hasVariants
+      ? thoughtLevel(session.configOptions) : undefined);
+    return { threadId: sessionId, text, model: selected, effort: level,
+      usage: result.usage && usage(result.usage) };
   });
 }
 

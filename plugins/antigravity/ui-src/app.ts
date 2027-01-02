@@ -1,4 +1,4 @@
-import { accessLabel, sessionPanel, type Session } from './session-panel';
+import { accessLabel, providerLabel, sessionPanel, type Session } from './session-panel';
 import { settingsPanel, type SettingsSnapshot } from './settings-panel';
 import {
   App, applyDocumentTheme, applyHostStyleVariables, McpUiOpenLinkResultSchema,
@@ -11,6 +11,7 @@ type Diff = {
   statText?: string; diffText?: string; untrackedFiles?: string[]; filesChanged?: number; truncated?: boolean;
 };
 type Worker = {
+  provider?: string;
   threadId?: string; turnId?: string; session?: Pick<Session, 'control' | 'question' | 'sandbox' | 'usage'>;
   name: string; status: string; role?: string; mode?: string; model?: string; effort?: string;
   currentStep?: string; lastActivity?: string; cwd?: string; error?: string; warning?: string;
@@ -145,11 +146,11 @@ function avatar(name: string) {
 
 function identity(w: Worker) {
   return `${avatar(w.name)}<div class="identity"><h3 class="truncate" title="${html(w.name)}">${html(w.name)}</h3>
-    <p class="truncate" title="${html(w.role)}">${html(w.role || 'Codex worker')}</p></div>${badge(w)}`;
+    <p class="truncate" title="${html(w.role)}">${html(w.role || 'Worker')}</p></div>${badge(w)}`;
 }
 
 function labels(w: Worker) {
-  const model = [w.model, w.effort].filter(Boolean).join(' · ');
+  const model = [providerLabel(w.provider), w.model, w.effort].filter(Boolean).join(' · ');
   const session = snapshot.managedSessions?.find(s => s.threadId === w.threadId);
   const access = accessLabel(session?.sandbox);
   return `<div class="tags row">${w.mode ? `<span class="tag ${w.mode === 'worktree' ? 'violet' : 'cyan'}">${html(w.mode)}</span>` : ''}
@@ -686,7 +687,7 @@ function desktopCard(s: Session, online: boolean) {
   const plugin = s.source === 'worker' || c?.owner === 'plugin';
   const state = online || plugin ? s.status : 'unknown';
   const live = state === 'working' || state === 'starting';
-  const route = plugin ? 'Plugin' : c?.owner === 'desktop' ? 'Codex Desktop' : s.allowQueue ? 'Desktop · Queue enabled' : 'Desktop · Read only';
+  const route = plugin ? (providerLabel(s.provider) || 'Plugin') : c?.owner === 'desktop' ? 'Codex Desktop' : s.allowQueue ? 'Desktop · Queue enabled' : 'Desktop · Read only';
   const openLabel = c?.canOpen ? 'Open in Codex Desktop' : 'View conversation';
   const group = dashboardView === 'projects' && s.swarmId
     ? snapshot.swarms?.find(swarm => swarm.swarmId === s.swarmId) : undefined;

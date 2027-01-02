@@ -1,28 +1,52 @@
 import { CombineWaitClients } from './lib/combine-mcp.mjs';
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { DaemonClient } from './lib/daemon-client.mjs';
-import { TOOLS, WORKER_TOOLS, callTool } from './lib/mcp-tools.mjs';
+import { BOARD_MIME, BOARD_URI, TOOLS, WORKER_TOOLS, callTool } from './lib/mcp-tools.mjs';
 
 const scoped = process.argv.includes('--worker');
 const token = scoped && process.env.AGENT_MUX_WORKER_TOKEN;
 if (scoped && !token) throw new Error('Missing worker token.');
 const daemon = new DaemonClient();
 const waits = new CombineWaitClients();
+const board = { uri: BOARD_URI, name: 'AgentMux Board', mimeType: BOARD_MIME };
+let supportsApps = false;
 
 async function dispatch({ id, method, params = {} }) {
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      const caps = params.capabilities;
+      const ui = caps?.extensions?.['io.modelcontextprotocol/ui'] ?? caps?.experimental?.['io.modelcontextprotocol/ui'];
+      supportsApps = Boolean(ui?.mimeTypes?.includes(BOARD_MIME));
       return { protocolVersion: params.protocolVersion ?? '2025-06-18',
-        serverInfo: { name: scoped ? 'agent_mux_board' : 'agent-mux', version: '0.1.0' },
-        capabilities: { tools: {} } };
+        serverInfo: { name: scoped ? 'agent_mux_board' : 'agent-mux', version: '0.2.0' },
+        capabilities: scoped ? { tools: {} } : { tools: {}, resources: {} } };
+    }
     case 'ping': return {};
     case 'tools/list': return { tools: scoped ? WORKER_TOOLS : TOOLS };
     case 'tools/call': {
-      const call = client => callTool(client, params.name, params.arguments, token);
+      const call = client => callTool(client, params.name, params.arguments, token, supportsApps);
       return !scoped && params.name === 'combine_wait' ? waits.run(id, daemon, call) : call(daemon);
     }
-    default: throw Object.assign(new Error('Unknown method'), { code: -32601 });
+    case 'resources/list':
+      if (scoped) break;
+      return { resources: [board] };
+    case 'resources/templates/list':
+      if (scoped) break;
+      return { resourceTemplates: [] };
+    case 'resources/read':
+      if (scoped) break;
+      if (params.uri !== BOARD_URI) throw Object.assign(new Error('Resource not found'), { code: -32002 });
+      return { contents: [{
+        uri: board.uri, mimeType: board.mimeType,
+        text: await readFile(new URL('../ui/board.html', import.meta.url), 'utf8'),
+        _meta: {
+          ui: { prefersBorder: false },
+          'openai/ui': { availableDisplayModes: ['fullscreen'], preferredDisplayMode: 'fullscreen' },
+        },
+      }] };
   }
+  throw Object.assign(new Error('Unknown method'), { code: -32601 });
 }
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });

@@ -19,7 +19,7 @@ function preTool({ rootConversationId, conversationId, toolCall }) {
       if (input?.combineId === combineId && (['combine_wait', 'combine_cleanup'].includes(args.ToolName) ||
           args.ToolName === 'combine_submit' && input.status === 'failed')) return;
     }
-    return { decision: 'deny', reason: 'Combine run ' + combineId + ' is active. Wait for the native worker and use combine_wait in the foreground. Use combine_cleanup with cancel=true to cancel.' };
+    return { decision: 'deny', reason: 'Combine run ' + combineId + ' is active. Wait for any requested native worker and use combine_wait in the foreground. Use combine_cleanup with cancel=true to cancel.' };
   }
 
   if (name !== 'invoke_subagent') return;

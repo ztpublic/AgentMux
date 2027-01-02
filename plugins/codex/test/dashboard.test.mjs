@@ -9,16 +9,125 @@ import { SwarmController } from '../scripts/lib/controller.mjs';
 const html = readFileSync(new URL('../ui/board.html', import.meta.url), 'utf8');
 const script = new vm.Script(html.match(/<script>([\s\S]+?)<\/script>/)[1]);
 
-// Load the shipped script without a browser or service. Leave initial polling pending.
-function dashboard() {
-  const elements = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => [id, {}]));
+// Evaluate the script shipped with the plugin, with a minimal DOM and controllable I/O.
+function dashboard(overrides = {}) {
+  const node = () => ({ value: '', append() {}, replaceChildren() {}, setAttribute() {}, showModal() {} });
+  const elements = new Map([...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => [id, node()]));
   const page = {
-    document: { getElementById: id => elements.get(id), querySelectorAll: () => [] },
+    document: { getElementById: id => elements.get(id), querySelectorAll: () => [], createElement: node, documentElement: { style: {} } },
+    URLSearchParams, Option: class {},
     window: {}, setInterval() {}, AbortSignal, fetch: () => new Promise(() => {}),
+    ...overrides,
   };
   script.runInNewContext(page);
   return page;
 }
+
+function embedded() {
+  const messages = [];
+  const timers = new Set();
+  const host = { postMessage: (message, target) => messages.push({ ...structuredClone(message), target }) };
+  let listener, poll, fetches = 0;
+  const page = dashboard({
+    window: {
+      parent: host, scrollTo() {},
+      addEventListener: (_, fn) => { listener = fn; },
+      removeEventListener: () => { listener = null; },
+    },
+    fetch: () => { fetches++; throw new Error('Frame attempted a network request'); },
+    setTimeout(fn) { timers.add(fn); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    setInterval(fn) { poll = fn; return fn; },
+    clearInterval() { poll = null; },
+  });
+  async function receive(message, source = host, origin = 'https://host.invalid') {
+    listener?.({ data: { jsonrpc: '2.0', ...message }, source, origin });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { page, messages, receive, timers, get poll() { return poll; }, get fetches() { return fetches; } };
+}
+
+test('embedded board initializes, routes by swarm and confines reads and writes to MCP tools', async () => {
+  const frame = embedded();
+  const { page, receive, messages } = frame;
+  const init = messages.shift();
+  assert.equal(init.method, 'ui/initialize');
+  assert.deepEqual(init.params.appInfo, { name: 'agent-mux', version: '0.2.0' });
+  assert.equal(init.params.protocolVersion, '2026-01-26');
+  assert.deepEqual(init.params.appCapabilities.availableDisplayModes, ['fullscreen']);
+  await receive({ id: init.id, result: {} }, {});
+  assert.equal(messages.length, 0);
+  await receive({ id: init.id, result: { hostContext: { theme: 'dark' } } });
+  assert.equal(page.document.documentElement.style.colorScheme, 'dark');
+  assert.equal(messages.shift().method, 'ui/notifications/initialized');
+  const token = 'a'.repeat(48);
+  const link = url => ({ method: 'ui/notifications/tool-result', params: { structuredContent: { url } } });
+  await receive(link('https://other.invalid/' + token + '/'));
+  await receive(link('http://127.0.0.1:1234/' + token + '/'), undefined, 'https://other.invalid');
+  assert.equal(messages.length, 0);
+  await receive(link('http://127.0.0.1:1234/' + token + '/#swarm=selected'));
+  const snapshot = messages.shift();
+  assert.equal(snapshot.target, 'https://host.invalid');
+  assert.equal(snapshot.method, 'tools/call');
+  assert.deepEqual(snapshot.params, { name: 'ui_board', arguments: { token, action: 'snapshot' } });
+  const swarms = ['first', 'selected'].map(swarmId => ({ swarmId, workers: [], status: 'active' }));
+  await receive({ id: snapshot.id, result: { structuredContent: { sessions: [], swarms } } });
+  const board = messages.shift();
+  assert.deepEqual(board.params.arguments, { token, action: 'board_read', args: { swarmId: 'selected', limit: 100, sinceSeq: 0 } });
+  await receive({ id: board.id, result: { content: [{ type: 'text', text: '{"messages":[]}' }] } });
+  const args = { swarmId: 'selected', text: '@dev test' };
+  const posting = page.request('tool', { name: 'board_post', arguments: args });
+  const post = messages.shift();
+  assert.deepEqual(post.params, { name: 'ui_post', arguments: { token, action: 'board_post', args } });
+  await receive({ id: post.id, result: { structuredContent: { delivered: ['dev'] } } });
+  assert.deepEqual((await posting).delivered, ['dev']);
+  frame.poll();
+  assert.equal(messages.shift().params.arguments.action, 'snapshot');
+  await receive({ id: 55, method: 'ui/resource-teardown' });
+  assert.deepEqual(messages.shift().result, {});
+  assert.equal(frame.poll, null);
+  assert.equal(frame.timers.size, 0);
+  assert.equal(frame.fetches, 0);
+});
+
+test('an embedded initialization timeout allows retry and ignores late replies', async () => {
+  const frame = embedded();
+  const { page, timers, receive, messages } = frame;
+  const first = messages.shift();
+  const timeout = [...timers][0];
+  timers.delete(timeout);
+  timeout();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(page.document.getElementById('failure').textContent, /timed out/);
+  page.document.getElementById('refresh').onclick();
+  const retry = messages.shift();
+  assert.notEqual(retry.id, first.id);
+  await receive({ id: first.id, result: {} });
+  assert.equal(messages.length, 0);
+  await receive({ id: retry.id, result: {} });
+  assert.equal(messages.shift().method, 'ui/notifications/initialized');
+  await receive({ id: 56, method: 'ui/resource-teardown' });
+  assert.equal(timers.size, 0);
+  assert.equal(frame.fetches, 0);
+});
+
+test('a single-session frame uses session_result for a worker when the board is outside its scope', async () => {
+  const frame = embedded();
+  const { page, receive, messages } = frame;
+  await receive({ id: messages.shift().id, result: {} });
+  assert.equal(messages.shift().method, 'ui/notifications/initialized');
+  const token = 'b'.repeat(48);
+  const text = JSON.stringify({ url: 'http://127.0.0.1:1234/' + token + '/' });
+  await receive({ method: 'ui/notifications/tool-result', params: { content: [{ type: 'text', text }] } });
+  const session = { threadId: 'thread', name: 'agent', swarmId: 'separate' };
+  await receive({ id: messages.shift().id, result: { structuredContent: { sessions: [session], swarms: [] } } });
+  page.inspect(session);
+  const result = messages.shift();
+  assert.deepEqual(result.params.arguments, { token, action: 'session_result', args: { threadId: 'thread' } });
+  await receive({ id: result.id, result: { structuredContent: { result: 'Done' } } });
+  await receive({ id: 57, method: 'ui/resource-teardown' });
+  assert.equal(frame.fetches, 0);
+});
 
 test('groups isolated checkouts by their original project and preserves independent threads', () => {
   const { groupSessions } = dashboard();
@@ -78,8 +187,8 @@ test('API requests stay under the private link and never follow redirects', asyn
 test('a dashboard link only permits same-origin posts to visible boards', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'agentmux-dashboard-'));
   const controller = new SwarmController({ dataDir: dir });
-  t.after(() => {
-    controller.close();
+  t.after(async () => {
+    await controller.close();
     rmSync(dir, { recursive: true });
   });
   const team = hostConversationId => controller.swarmCreate({

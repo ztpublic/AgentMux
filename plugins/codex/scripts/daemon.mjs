@@ -174,7 +174,7 @@ async function start() {
     timer = setInterval(() => {
       const { activeWorkers, watching } = controller.health();
       if (inFlight || activeWorkers || watching) lastActivity = Date.now();
-      else if (Date.now() - lastActivity > config.idleShutdownMs) shutdown();
+      else if (Date.now() - Math.max(lastActivity, controller.dashboard.lastActivity) > config.idleShutdownMs) shutdown();
     }, 60000);
   } catch (error) {
     shutdown();
